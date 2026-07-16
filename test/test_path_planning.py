@@ -18,7 +18,6 @@ class TestPathPlanningNode(unittest.TestCase):
     def test_node_creation(self):
 
         node = PathPlanningNode()
-
         self.assertIsNotNone(node)
 
         node.destroy_node()

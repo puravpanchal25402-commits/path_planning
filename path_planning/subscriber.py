@@ -20,6 +20,7 @@ class GoalSubscriber(Node):
             "Goal Subscriber Started"
         )
 
+
     def goal_callback(self, msg):
 
         self.get_logger().info(
@@ -28,7 +29,6 @@ class GoalSubscriber(Node):
 
 
 def main(args=None):
-
     rclpy.init(args=args)
 
     node = GoalSubscriber()

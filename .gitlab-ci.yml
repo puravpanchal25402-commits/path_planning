@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 stages:
   - test
 
@@ -13,52 +12,16 @@ test:
     - apt-get install -y python3-rosdep
     - apt-get install -y ros-humble-vision-msgs
     - apt-get install -y python3-pytest
+    - apt-get install -y python3-pytest-cov
     - apt-get install -y python3-flake8
     - apt-get install -y python3-pydocstyle
+    - apt-get install -y pre-commit
 
   script:
     - source /opt/ros/humble/setup.bash
+    - pre-commit run --all-files
     - colcon build --packages-select path_planning
     - source install/setup.bash
     - colcon test --packages-select path_planning
     - colcon test-result --verbose
-=======
-image: ros:jazzy
-
-cache:
-  key:
-    files:
-      - poetry.lock
-  paths:
-    - .venv/
-
-stages:
-  - component-test
-  
-python-component-test:
-  stage: component-test
-  before_script:
-    - apt-get update -qq && apt-get install -y -qq pipx python-is-python3
-    - pipx install poetry
-    - export PATH="/root/.local/bin:$PATH"
-    - poetry config virtualenvs.in-project true
-    - poetry install
-    - source .venv/bin/activate
-  script:
-    - echo "Running pytest..."
-    - poetry run pytest tests/test_component.py
-
-ros-component-test:
-  stage: component-test
-  before_script:
-    - apt-get update -qq && apt-get install -y -qq pipx python-is-python3
-    - pipx install poetry
-    - export PATH="/root/.local/bin:$PATH"
-    - poetry config virtualenvs.in-project true
-    - poetry install
-    - source .venv/bin/activate
-  script:
-    - source /opt/ros/jazzy/setup.bash
-    - echo "Running ROS2 node tests..."
-    - poetry run pytest tests/ros2/
->>>>>>> origin/main
+    - pytest test/test_path_planning_node.py --cov=path_planning --cov-report=term-missing --cov-fail-under=80

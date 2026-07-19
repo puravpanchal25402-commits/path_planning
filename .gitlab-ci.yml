@@ -1,0 +1,23 @@
+stages:
+  - test
+
+test:
+  stage: test
+  image: ros:humble
+
+  before_script:
+    - apt-get update
+    - apt-get install -y python3-pip
+    - apt-get install -y python3-colcon-common-extensions
+    - apt-get install -y python3-rosdep
+    - apt-get install -y ros-humble-vision-msgs
+    - apt-get install -y python3-pytest
+    - apt-get install -y python3-flake8
+    - apt-get install -y python3-pydocstyle
+
+  script:
+    - source /opt/ros/humble/setup.bash
+    - colcon build --packages-select path_planning
+    - source install/setup.bash
+    - colcon test --packages-select path_planning
+    - colcon test-result --verbose

@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 build/
 install/
 log/
@@ -6,3 +7,25 @@ __pycache__/
 .vscode/
 
 
+=======
+# --- Python Bytecode (Müll) ---
+*__pycache__*
+*.pyc
+
+# --- Jupyter Notebook Checkpoints ---
+.ipynb_checkpoints
+
+# --- Virtuelle Umgebungen (Ganz WICHTIG!) ---
+# Ignoriere den Ordner, in dem deine Bibliotheken liegen
+.venv/
+env/
+venv/
+py-drive/
+
+# --- VS Code Einstellungen (Optional) ---
+.vscode/
+
+# --- Betriebssystem Dateien ---
+.DS_Store
+Thumbs.db
+>>>>>>> origin/main

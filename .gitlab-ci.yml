@@ -13,7 +13,9 @@ run-path-planning-test:
     - apt-get install -y -qq ros-humble-vision-msgs
     - pipx install poetry
     - export PATH="/root/.local/bin:$PATH"
+    - source /opt/ros/humble/setup.bash
     - poetry config virtualenvs.in-project true
+    - poetry config virtualenvs.options.system-site-packages true
     - poetry install
 
   script:
@@ -23,12 +25,10 @@ run-path-planning-test:
     - poetry run pre-commit run --all-files
 
     - echo "Running Python component tests with coverage..."
-    - PYTHONPATH="$CI_PROJECT_DIR" poetry run pytest test/test_path_planning_node.py -v --cov=path_planning --cov-report=term-missing --cov-report=xml --cov-fail-under=80
+    - PYTHONPATH="$CI_PROJECT_DIR" poetry run pytest test/test_path_planning_node.py -v --cov="$CI_PROJECT_DIR/path_planning" --cov-report=term-missing --cov-report=xml --cov-fail-under=80
 
     - echo "Building Path Planning ROS 2 component..."
     - colcon build --packages-select path_planning
-
-    - echo "Loading built ROS 2 package..."
     - source install/setup.bash
 
     - echo "Running ROS 2 component tests..."

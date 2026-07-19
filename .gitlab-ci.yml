@@ -8,25 +8,27 @@ run-path-planning-test:
 
   before_script:
     - apt-get update -qq
-    - apt-get install -y -qq python3-pip python3-colcon-common-extensions
+    - apt-get install -y -qq pipx python-is-python3
+    - apt-get install -y -qq python3-colcon-common-extensions
     - apt-get install -y -qq ros-humble-vision-msgs
-    - python3 -m pip install --upgrade pip
-    - python3 -m pip install pytest pytest-cov pre-commit
+    - pipx install poetry
+    - export PATH="/root/.local/bin:$PATH"
+    - poetry config virtualenvs.in-project true
+    - poetry install
 
   script:
     - source /opt/ros/humble/setup.bash
 
     - echo "Running pre-commit checks..."
-    - pre-commit run --all-files
+    - poetry run pre-commit run --all-files
 
     - echo "Building Path Planning ROS 2 component..."
-    - cd "$CI_PROJECT_DIR"
     - colcon build --packages-select path_planning
     - source install/setup.bash
 
-    - echo "Running Python and ROS 2 component tests..."
-    - pytest test/test_path_planning_node.py -v --cov=path_planning --cov-report=term-missing
+    - echo "Running Python component tests..."
+    - poetry run pytest test/test_path_planning_node.py -v --cov=path_planning --cov-report=term-missing
 
-    - echo "Running ROS 2 package tests..."
+    - echo "Running ROS 2 component tests..."
     - colcon test --packages-select path_planning
     - colcon test-result --verbose

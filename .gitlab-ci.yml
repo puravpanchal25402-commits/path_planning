@@ -22,13 +22,26 @@ run-path-planning-test:
     - echo "Running pre-commit checks..."
     - poetry run pre-commit run --all-files
 
+    - echo "Running Python component tests with coverage..."
+    - PYTHONPATH="$CI_PROJECT_DIR" poetry run pytest test/test_path_planning_node.py -v --cov=path_planning --cov-report=term-missing --cov-report=xml --cov-fail-under=80
+
     - echo "Building Path Planning ROS 2 component..."
     - colcon build --packages-select path_planning
-    - source install/setup.bash
 
-    - echo "Running Python component tests..."
-    - poetry run pytest test/test_path_planning_node.py -v --cov=path_planning --cov-report=term-missing
+    - echo "Loading built ROS 2 package..."
+    - source install/setup.bash
 
     - echo "Running ROS 2 component tests..."
     - colcon test --packages-select path_planning
     - colcon test-result --verbose
+
+  coverage: '/TOTAL.*\s+(\d+%)$/'
+
+  artifacts:
+    when: always
+    paths:
+      - coverage.xml
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: coverage.xml

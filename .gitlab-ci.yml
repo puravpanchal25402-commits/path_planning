@@ -21,10 +21,15 @@ run-path-planning-test:
     - |
       source /opt/ros/humble/setup.bash
       export PATH="/root/.local/bin:$PATH"
+
+      rm -rf build install log
+      rm -rf .pytest_cache htmlcov
+      rm -f .coverage coverage.xml
+
       export PYTHONPATH="$CI_PROJECT_DIR:$PYTHONPATH"
 
-      echo "Checking ROS 2 Python packages..."
-      poetry run python -c "import rclpy; import numpy; print('rclpy:', rclpy.__file__); print('numpy:', numpy.__version__)"
+      echo "Checking imported source file..."
+      poetry run python -c "import path_planning.path_planning_node as module; print(module.__file__)"
 
       echo "Running pre-commit checks..."
       poetry run pre-commit run --all-files
@@ -33,20 +38,20 @@ run-path-planning-test:
       poetry run python -m pytest \
         test/test_path_planning_node.py \
         -v \
-        --cov=path_planning \
+        --cov=path_planning.path_planning_node \
         --cov-report=term-missing \
         --cov-report=xml:coverage.xml \
         --cov-fail-under=80
 
-      echo "Building Path Planning package..."
+      echo "Building ROS 2 package..."
       colcon build --packages-select path_planning
 
       source install/setup.bash
 
-      echo "Running ROS 2 tests..."
+      echo "Running ROS 2 component tests..."
       colcon test --packages-select path_planning
 
-      echo "Showing ROS 2 test results..."
+      echo "Displaying ROS 2 test results..."
       colcon test-result --verbose
 
   coverage: '/TOTAL.*\s+(\d+%)/'

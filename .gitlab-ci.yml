@@ -8,34 +8,45 @@ run-path-planning-test:
 
   before_script:
     - apt-get update -qq
-    - apt-get install -y -qq pipx python-is-python3
-    - apt-get install -y -qq python3-colcon-common-extensions
+    - apt-get install -y -qq python3-pip python3-colcon-common-extensions pipx
     - apt-get install -y -qq ros-humble-vision-msgs
     - pipx install poetry
     - export PATH="/root/.local/bin:$PATH"
-    - source /opt/ros/humble/setup.bash
     - poetry config virtualenvs.in-project true
-    - poetry config virtualenvs.options.system-site-packages true
     - poetry install
 
   script:
-    - source /opt/ros/humble/setup.bash
+    - bash -c '
+        source /opt/ros/humble/setup.bash
 
-    - echo "Running pre-commit checks..."
-    - poetry run pre-commit run --all-files
+        export PYTHONPATH=$CI_PROJECT_DIR:$PYTHONPATH
 
-    - echo "Running Python component tests with coverage..."
-    - PYTHONPATH="$CI_PROJECT_DIR" poetry run pytest test/test_path_planning_node.py -v --cov="$CI_PROJECT_DIR/path_planning" --cov-report=term-missing --cov-report=xml --cov-fail-under=80
+        echo "Checking rclpy..."
+        poetry run python -c "import rclpy; print(rclpy.__file__)"
 
-    - echo "Building Path Planning ROS 2 component..."
-    - colcon build --packages-select path_planning
-    - source install/setup.bash
+        echo "Running pre-commit..."
+        poetry run pre-commit run --all-files
 
-    - echo "Running ROS 2 component tests..."
-    - colcon test --packages-select path_planning
-    - colcon test-result --verbose
+        echo "Running coverage..."
+        poetry run python -m pytest \
+          test/test_path_planning_node.py \
+          -v \
+          --cov=path_planning \
+          --cov-report=term-missing \
+          --cov-report=xml:coverage.xml \
+          --cov-fail-under=80
 
-  coverage: '/TOTAL.*\s+(\d+%)$/'
+        echo "Building package..."
+        colcon build --packages-select path_planning
+
+        source install/setup.bash
+
+        echo "Running ROS2 tests..."
+        colcon test --packages-select path_planning
+        colcon test-result --verbose
+      '
+
+  coverage: "/TOTAL.*\\s+(\\d+%)/"
 
   artifacts:
     when: always

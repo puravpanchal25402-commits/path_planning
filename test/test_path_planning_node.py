@@ -19,7 +19,7 @@ class TestPathPlanningNode(unittest.TestCase):
     def test_node_creation(self):
         self.assertEqual(
             self.node.get_name(),
-            'path_planning_node',
+            "path_planning_node",
         )
 
     def test_initial_state(self):

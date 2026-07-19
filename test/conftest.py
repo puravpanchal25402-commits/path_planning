@@ -4,7 +4,7 @@ import pytest
 import rclpy
 
 
-@pytest.fixture(scope='session', autouse=True)
+@pytest.fixture(scope="session", autouse=True)
 def ros2_context():
     """Initialize the ROS 2 context for the complete test session."""
     rclpy.init()

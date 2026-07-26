@@ -810,5 +810,5 @@ git@gitlab.hs-coburg.de:swachhbot/swachhbot_path_planning.git
 
 **Sai Ganesh Sudigali**
 
-M.Sc. Autonomous Driving  
+M.Sc. Autonomous Driving
 Hochschule Coburg – University of Applied Sciences and Arts

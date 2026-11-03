@@ -1,4 +1,3 @@
-
 """Tests for straight-path generation in Path Planning."""
 
 import math
@@ -100,9 +99,7 @@ def test_path_uses_configured_length(node):
 
     prepare_inputs(node)
 
-    node.set_parameters([
-        Parameter("straight_path_length", value=4.0)
-    ])
+    node.set_parameters([Parameter("straight_path_length", value=4.0)])
 
     node.try_plan_path()
 

@@ -1,4 +1,3 @@
-
 """ROS 2 Path Planning component."""
 
 import math
@@ -15,6 +14,7 @@ class PathPlanningNode(Node):
     """Receive planning inputs and publish a planned path."""
 
     def __init__(self):
+        """Initialize the Path Planning node."""
         super().__init__("path_planning_node")
 
         # Store incoming data
@@ -22,6 +22,8 @@ class PathPlanningNode(Node):
         self.vehicle_state = None
         self.target_available = False
         self.obstacle_detections = None
+
+        # Continue with the rest of your existing code...
 
         # Path length parameter (metres)
         self.declare_parameter("straight_path_length", 2.0)
@@ -69,8 +71,7 @@ class PathPlanningNode(Node):
         self.static_map = message
 
         self.get_logger().info(
-            f"Static map received: "
-            f"{message.info.width} x {message.info.height}"
+            f"Static map received: " f"{message.info.width} x {message.info.height}"
         )
 
     def vehicle_state_callback(self, message):
@@ -80,17 +81,14 @@ class PathPlanningNode(Node):
         position = message.pose.pose.position
 
         self.get_logger().info(
-            f"Vehicle position received: "
-            f"x={position.x:.2f}, y={position.y:.2f}"
+            f"Vehicle position received: " f"x={position.x:.2f}, y={position.y:.2f}"
         )
 
     def target_available_callback(self, message):
         """Receive target availability and trigger path planning."""
         self.target_available = message.data
 
-        self.get_logger().info(
-            f"Target available: {self.target_available}"
-        )
+        self.get_logger().info(f"Target available: {self.target_available}")
 
         if self.target_available:
             self.try_plan_path()
@@ -100,24 +98,18 @@ class PathPlanningNode(Node):
         self.obstacle_detections = message
 
         self.get_logger().info(
-            f"Obstacle detections received: "
-            f"{len(message.detections)}"
+            f"Obstacle detections received: " f"{len(message.detections)}"
         )
 
     def try_plan_path(self):
         """Generate and publish a temporary straight path."""
-
         # Check whether required inputs are available
         if self.static_map is None:
-            self.get_logger().warning(
-                "Cannot plan path: static map is missing."
-            )
+            self.get_logger().warning("Cannot plan path: static map is missing.")
             return
 
         if self.vehicle_state is None:
-            self.get_logger().warning(
-                "Cannot plan path: vehicle state is missing."
-            )
+            self.get_logger().warning("Cannot plan path: vehicle state is missing.")
             return
 
         # Get current vehicle position and orientation
@@ -126,20 +118,12 @@ class PathPlanningNode(Node):
 
         # Convert quaternion orientation into yaw
         yaw = math.atan2(
-            2.0 * (
-                orientation.w * orientation.z
-                + orientation.x * orientation.y
-            ),
-            1.0 - 2.0 * (
-                orientation.y ** 2
-                + orientation.z ** 2
-            ),
+            2.0 * (orientation.w * orientation.z + orientation.x * orientation.y),
+            1.0 - 2.0 * (orientation.y**2 + orientation.z**2),
         )
 
         # Get the configured path length
-        distance = float(
-            self.get_parameter("straight_path_length").value
-        )
+        distance = float(self.get_parameter("straight_path_length").value)
 
         # Create a new Path message
         path_message = Path()
@@ -154,12 +138,8 @@ class PathPlanningNode(Node):
             pose.header = path_message.header
 
             # Calculate waypoint position
-            pose.pose.position.x = (
-                position.x + step * math.cos(yaw)
-            )
-            pose.pose.position.y = (
-                position.y + step * math.sin(yaw)
-            )
+            pose.pose.position.x = position.x + step * math.cos(yaw)
+            pose.pose.position.y = position.y + step * math.sin(yaw)
             pose.pose.position.z = position.z
 
             # Set waypoint orientation

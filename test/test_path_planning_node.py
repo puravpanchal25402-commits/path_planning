@@ -9,7 +9,7 @@ import rclpy
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.parameter import Parameter
 from std_msgs.msg import Bool
-
+from vision_msgs.msg import Detection2DArray
 from path_planning.path_planning_node import PathPlanningNode
 
 
@@ -160,3 +160,34 @@ def test_target_available_triggers_path_generation(node):
     published_path = node.path_publisher.publish.call_args.args[0]
 
     assert len(published_path.poses) == 11
+
+
+def test_static_map_callback(node):
+    """Test receiving a static map."""
+    message = OccupancyGrid()
+    message.info.width = 20
+    message.info.height = 20
+
+    node.static_map_callback(message)
+
+    assert node.static_map is message
+
+
+def test_vehicle_state_callback(node):
+    """Test receiving vehicle position from Localization."""
+    message = Odometry()
+    message.pose.pose.position.x = 1.5
+    message.pose.pose.position.y = 2.5
+
+    node.vehicle_state_callback(message)
+
+    assert node.vehicle_state is message
+
+
+def test_obstacle_detection_callback(node):
+    """Test receiving obstacle detections."""
+    message = Detection2DArray()
+
+    node.obstacle_detection_callback(message)
+
+    assert node.obstacle_detections is message

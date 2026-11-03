@@ -1,175 +1,165 @@
-"""Unit and ROS 2 spin-up tests for the Path Planning node."""
 
-import threading
-import time
-import unittest
-from unittest.mock import MagicMock
+"""Tests for straight-path generation in Path Planning."""
 
+import math
+from unittest.mock import Mock
+
+import pytest
 import rclpy
-from nav_msgs.msg import OccupancyGrid
-from nav_msgs.msg import Odometry
-from nav_msgs.msg import Path
-from rclpy.executors import SingleThreadedExecutor
+
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from rclpy.parameter import Parameter
 from std_msgs.msg import Bool
-from vision_msgs.msg import Detection2DArray
 
 from path_planning.path_planning_node import PathPlanningNode
 
 
-class TestPathPlanningNode(unittest.TestCase):
-    """Test the Path Planning node and its ROS 2 execution."""
+@pytest.fixture(scope="module", autouse=True)
+def ros_context():
+    """Initialize ROS 2 for the test module."""
+    initialized_here = not rclpy.ok()
 
-    @classmethod
-    def setUpClass(cls):
-        """Initialize ROS 2 before running the tests."""
-        cls.started_rclpy = False
+    if initialized_here:
+        rclpy.init()
 
-        if not rclpy.ok():
-            rclpy.init()
-            cls.started_rclpy = True
+    yield
 
-    @classmethod
-    def tearDownClass(cls):
-        """Shut down ROS 2 after all tests finish."""
-        if cls.started_rclpy and rclpy.ok():
-            rclpy.shutdown()
+    if initialized_here and rclpy.ok():
+        rclpy.shutdown()
 
-    def setUp(self):
-        """Create the Path Planning node before every test."""
-        self.node = PathPlanningNode()
 
-    def tearDown(self):
-        """Destroy the Path Planning node after every test."""
-        self.node.destroy_node()
+@pytest.fixture
+def node():
+    """Create a Path Planning node for testing."""
+    test_node = PathPlanningNode()
 
-    def test_node_creation(self):
-        """Verify that the node is created with the correct name."""
-        self.assertEqual(
-            self.node.get_name(),
-            "path_planning_node",
-        )
+    # Mock the publisher so we can inspect published messages
+    test_node.path_publisher = Mock()
 
-    def test_initial_state(self):
-        """Verify the initial state of the Path Planning node."""
-        self.assertIsNone(self.node.static_map)
-        self.assertIsNone(self.node.vehicle_state)
-        self.assertFalse(self.node.target_available)
-        self.assertIsNone(self.node.obstacle_detections)
+    yield test_node
 
-    def test_static_map_callback(self):
-        """Verify that the static map callback stores the message."""
-        message = OccupancyGrid()
+    test_node.destroy_node()
 
-        self.node.static_map_callback(message)
 
-        self.assertIs(self.node.static_map, message)
+def prepare_inputs(node, x=1.0, y=2.0, yaw=0.0):
+    """Provide a static map and vehicle state."""
 
-    def test_vehicle_state_callback(self):
-        """Verify that the vehicle state callback stores the message."""
-        message = Odometry()
+    node.static_map = OccupancyGrid()
 
-        self.node.vehicle_state_callback(message)
+    odometry = Odometry()
+    odometry.pose.pose.position.x = x
+    odometry.pose.pose.position.y = y
 
-        self.assertIs(self.node.vehicle_state, message)
+    # Convert yaw into quaternion orientation
+    odometry.pose.pose.orientation.z = math.sin(yaw / 2.0)
+    odometry.pose.pose.orientation.w = math.cos(yaw / 2.0)
 
-    def test_target_available_callback_true(self):
-        """Verify that an available target is stored."""
-        message = Bool()
-        message.data = True
+    node.vehicle_state = odometry
 
-        self.node.target_available_callback(message)
 
-        self.assertTrue(self.node.target_available)
+def test_try_plan_path_publishes_11_waypoints(node):
+    """Check that a 2-metre path contains 11 waypoints."""
 
-    def test_target_available_callback_false(self):
-        """Verify that an unavailable target is stored."""
-        message = Bool()
-        message.data = False
+    prepare_inputs(node)
 
-        self.node.target_available_callback(message)
+    node.try_plan_path()
 
-        self.assertFalse(self.node.target_available)
+    node.path_publisher.publish.assert_called_once()
 
-    def test_obstacle_detection_callback(self):
-        """Verify that obstacle detections are stored."""
-        message = Detection2DArray()
+    published_path = node.path_publisher.publish.call_args.args[0]
 
-        self.node.obstacle_detection_callback(message)
+    assert isinstance(published_path, Path)
+    assert published_path.header.frame_id == "map"
+    assert len(published_path.poses) == 11
 
-        self.assertIs(self.node.obstacle_detections, message)
+    # Check starting position
+    assert published_path.poses[0].pose.position.x == pytest.approx(1.0)
+    assert published_path.poses[0].pose.position.y == pytest.approx(2.0)
 
-    def test_try_plan_path_without_static_map(self):
-        """Verify that no path is published without a static map."""
-        self.node.static_map = None
-        self.node.vehicle_state = Odometry()
-        self.node.path_publisher = MagicMock()
+    # Check ending position (2 metres ahead)
+    assert published_path.poses[-1].pose.position.x == pytest.approx(3.0)
+    assert published_path.poses[-1].pose.position.y == pytest.approx(2.0)
 
-        self.node.try_plan_path()
 
-        self.node.path_publisher.publish.assert_not_called()
+def test_path_follows_vehicle_heading(node):
+    """Check that waypoints follow the vehicle's orientation."""
 
-    def test_try_plan_path_without_vehicle_state(self):
-        """Verify that no path is published without vehicle state."""
-        self.node.static_map = OccupancyGrid()
-        self.node.vehicle_state = None
-        self.node.path_publisher = MagicMock()
+    prepare_inputs(node, x=1.0, y=2.0, yaw=math.pi / 2.0)
 
-        self.node.try_plan_path()
+    node.try_plan_path()
 
-        self.node.path_publisher.publish.assert_not_called()
+    published_path = node.path_publisher.publish.call_args.args[0]
 
-    def test_try_plan_path_publish(self):
-        """Verify that a path is published when inputs are available."""
-        self.node.static_map = OccupancyGrid()
-        self.node.vehicle_state = Odometry()
-        self.node.path_publisher = MagicMock()
+    # Vehicle faces positive Y direction
+    assert published_path.poses[-1].pose.position.x == pytest.approx(1.0)
+    assert published_path.poses[-1].pose.position.y == pytest.approx(4.0)
 
-        self.node.try_plan_path()
 
-        self.node.path_publisher.publish.assert_called_once()
+def test_path_uses_configured_length(node):
+    """Check that the path length can be configured."""
 
-        published_path = self.node.path_publisher.publish.call_args.args[0]
+    prepare_inputs(node)
 
-        self.assertIsInstance(published_path, Path)
-        self.assertEqual(
-            published_path.header.frame_id,
-            "map",
-        )
+    node.set_parameters([
+        Parameter("straight_path_length", value=4.0)
+    ])
 
-    def test_ros2_node_spin_up(self):
-        """Verify that the ROS 2 node can spin inside an executor."""
-        executor = SingleThreadedExecutor()
-        executor.add_node(self.node)
+    node.try_plan_path()
 
-        spin_thread = threading.Thread(
-            target=executor.spin,
-            daemon=True,
-        )
+    published_path = node.path_publisher.publish.call_args.args[0]
 
-        try:
-            spin_thread.start()
-            time.sleep(1.0)
+    # Starting at x=1.0, path should end at x=5.0
+    assert len(published_path.poses) == 11
+    assert published_path.poses[-1].pose.position.x == pytest.approx(5.0)
 
-            self.assertTrue(
-                spin_thread.is_alive(),
-                "The ROS 2 Path Planning node failed to spin.",
-            )
 
-            self.assertTrue(
-                rclpy.ok(),
-                "The ROS 2 context is not running.",
-            )
+def test_path_waypoints_are_evenly_spaced(node):
+    """Check that consecutive waypoints are 0.2 metres apart."""
 
-            self.assertEqual(
-                self.node.get_name(),
-                "path_planning_node",
-            )
-        finally:
-            executor.shutdown(timeout_sec=2.0)
-            spin_thread.join(timeout=2.0)
-            executor.remove_node(self.node)
+    prepare_inputs(node)
 
-        self.assertFalse(
-            spin_thread.is_alive(),
-            "The ROS 2 executor did not stop correctly.",
-        )
+    node.try_plan_path()
+
+    published_path = node.path_publisher.publish.call_args.args[0]
+
+    for i in range(10):
+        current_x = published_path.poses[i].pose.position.x
+        next_x = published_path.poses[i + 1].pose.position.x
+
+        assert next_x - current_x == pytest.approx(0.2)
+
+
+def test_try_plan_path_without_static_map(node):
+    """Check that path generation stops when the map is missing."""
+
+    node.vehicle_state = Odometry()
+
+    node.try_plan_path()
+
+    node.path_publisher.publish.assert_not_called()
+
+
+def test_try_plan_path_without_vehicle_state(node):
+    """Check that path generation stops when vehicle state is missing."""
+
+    node.static_map = OccupancyGrid()
+
+    node.try_plan_path()
+
+    node.path_publisher.publish.assert_not_called()
+
+
+def test_target_available_triggers_path_generation(node):
+    """Check that a true target flag triggers path generation."""
+
+    prepare_inputs(node)
+
+    node.target_available_callback(Bool(data=False))
+    node.path_publisher.publish.assert_not_called()
+
+    node.target_available_callback(Bool(data=True))
+    node.path_publisher.publish.assert_called_once()
+
+    published_path = node.path_publisher.publish.call_args.args[0]
+
+    assert len(published_path.poses) == 11

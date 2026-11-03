@@ -1,3 +1,4 @@
+
 image: ros:humble
 
 stages:
@@ -27,24 +28,20 @@ run-path-planning-test:
       rm -f .coverage coverage.xml
 
       export PYTHONPATH="$CI_PROJECT_DIR:$PYTHONPATH"
+      export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
 
       echo "Checking imported source file..."
       poetry run python -c "import path_planning.path_planning_node as module; print(module.__file__)"
 
-      echo "Inspecting pytest plugin entry points..."
-      poetry run python -c "from importlib.metadata import entry_points; print([(e.name, e.value, e.dist.name) for e in entry_points(group='pytest11')])"
-
       echo "Checking platformdirs import..."
       poetry run python -c "import platformdirs; print(platformdirs.__file__)"
-
-      echo "Tracing pytest plugin loading..."
-      poetry run pytest --trace-config
 
       echo "Running pre-commit checks..."
       poetry run pre-commit run --all-files
 
       echo "Running component tests with coverage..."
       poetry run python -m pytest \
+        -p pytest_cov.plugin \
         test/test_path_planning_node.py \
         -v \
         --cov=path_planning.path_planning_node \

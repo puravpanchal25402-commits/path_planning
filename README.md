@@ -660,9 +660,21 @@ git@gitlab.hs-coburg.de:swachhbot/swachhbot_path_planning.git
 
 ---
 
-# Author
+# References, AI usage and license
 
-**Sai Ganesh Sudigali**
+**Responsible**
 
-M.Sc. Autonomous Driving
-Hochschule Coburg – University of Applied Sciences and Arts
+- Path planning (M5-US4): Puravkumar Panchal, Dhruvinkumar Khasakiya
+
+**References**
+
+- L. Liu, X. Wang, X. Yang, H. Liu, J. Li and P. Wang, "Path planning techniques for mobile robots: Review and prospect", *Expert Systems With Applications*, vol. 227, 120254, 2023. https://doi.org/10.1016/j.eswa.2023.120254
+- V. Shahapur, B. Dixon and U. Bharti, "Robotic Path Planning Implementation using Search Algorithms", arXiv:2405.16445, 2024. https://arxiv.org/abs/2405.16445
+
+**AI usage**
+
+AI tools were used for help with writing and reviewing code and tests, explaining results and improving the wording of this documentation.
+
+**License**
+
+This project is developed as part of the **SwachhBot academic project**. Refer to the associated course or project documentation for licensing information.

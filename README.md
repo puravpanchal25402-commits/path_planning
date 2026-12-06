@@ -1,9 +1,13 @@
+> **About this repository**
+> Path planning module of the SwachhBot autonomous robot project (M.Eng. Autonomous Driving, Hochschule Coburg), user story M5-US4.
+> **My part:** A* search with obstacle inflation and road-centre cost, map preparation tools, the ROS 2 path planning node, and the unit and node tests.
+> Developed during the winter semester 2026/27; original repository (university GitLab): https://gitlab.hs-coburg.de/swachhbot/swachhbot_path_planning
+
 # SwachhBot Path Planning ROS 2 Package
 
 ROS 2 Humble Path Planning Component for the SwachhBot Autonomous Cleaning Robot.
 
 ## Overview
-
 The **Path Planning component** is a ROS 2 Humble Python package developed for the **SwachhBot autonomous cleaning robot**.
 
 The responsibility of this component is to plan a collision-free **A\* path** on the static map from the robot's current position (localization) to a goal (RViz "2D Goal Pose" or the decision module).
@@ -250,8 +254,8 @@ source /opt/ros/humble/setup.bash
 
 ```bash
 cd ~/ros2_ws/src
-git clone git@gitlab.hs-coburg.de:swachhbot/swachhbot_path_planning.git
-cd swachhbot_path_planning
+git clone https://github.com/puravpanchal25402-commits/path_planning.git
+cd path_planning
 ```
 
 When the repository already exists locally:
@@ -655,7 +659,7 @@ colcon test-result --verbose
 # Repository
 
 ```text
-git@gitlab.hs-coburg.de:swachhbot/swachhbot_path_planning.git
+https://github.com/puravpanchal25402-commits/path_planning.git
 ```
 
 ---

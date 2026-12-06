@@ -10,7 +10,7 @@ run-path-planning-test:
   before_script:
     - apt-get update -qq
     - apt-get install -y -qq python3-pip pipx python3-colcon-common-extensions
-    - apt-get install -y -qq ros-humble-vision-msgs
+    - apt-get install -y -qq ros-humble-vision-msgs python3-numpy python3-yaml python3-pil
     - pipx install poetry
     - export PATH="/root/.local/bin:$PATH"
     - source /opt/ros/humble/setup.bash
@@ -42,9 +42,9 @@ run-path-planning-test:
       echo "Running component tests with coverage..."
       poetry run python -m pytest \
         -p pytest_cov.plugin \
-        test/test_path_planning_node.py \
+        test/ \
         -v \
-        --cov=path_planning.path_planning_node \
+        --cov=path_planning \
         --cov-report=term-missing \
         --cov-report=xml:coverage.xml \
         --cov-fail-under=80

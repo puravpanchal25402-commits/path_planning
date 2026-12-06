@@ -1,193 +1,218 @@
-"""Tests for straight-path generation in Path Planning."""
+"""Tests for the A* Path Planning ROS 2 node."""
 
 import math
 from unittest.mock import Mock
 
 import pytest
 import rclpy
-
-from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from conftest import TEST_MAP_SETTINGS
+from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry, Path
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
-from std_msgs.msg import Bool
 from vision_msgs.msg import Detection2DArray
-from path_planning.path_planning_node import PathPlanningNode
+
+from path_planning.path_planning_node import (
+    PathPlanningNode,
+    default_map_yaml,
+    group_rectangles,
+)
 
 
-@pytest.fixture(scope="module", autouse=True)
-def ros_context():
-    """Initialize ROS 2 for the test module."""
-    initialized_here = not rclpy.ok()
-
-    if initialized_here:
-        rclpy.init()
-
-    yield
-
-    if initialized_here and rclpy.ok():
-        rclpy.shutdown()
+def make_node(map_yaml, **settings):
+    """Create a node that uses the given map and settings."""
+    overrides = [Parameter("map_yaml", value=map_yaml)]
+    overrides += [Parameter(name, value=v) for name, v in settings.items()]
+    node = PathPlanningNode(parameter_overrides=overrides)
+    node.path_publisher = Mock()  # inspect published messages
+    return node
 
 
 @pytest.fixture
-def node():
-    """Create a Path Planning node for testing."""
-    test_node = PathPlanningNode()
-
-    # Mock the publisher so we can inspect published messages
-    test_node.path_publisher = Mock()
+def node(test_map_yaml):
+    """Create a Path Planning node on the small test map."""
+    test_node = make_node(test_map_yaml, **TEST_MAP_SETTINGS)
 
     yield test_node
 
     test_node.destroy_node()
 
 
-def prepare_inputs(node, x=1.0, y=2.0, yaw=0.0):
-    """Provide a static map and vehicle state."""
-
-    node.static_map = OccupancyGrid()
-
-    odometry = Odometry()
-    odometry.pose.pose.position.x = x
-    odometry.pose.pose.position.y = y
-
-    # Convert yaw into quaternion orientation
-    odometry.pose.pose.orientation.z = math.sin(yaw / 2.0)
-    odometry.pose.pose.orientation.w = math.cos(yaw / 2.0)
-
-    node.vehicle_state = odometry
+def odometry(x, y):
+    """Return an Odometry message at (x, y)."""
+    message = Odometry()
+    message.pose.pose.position.x = x
+    message.pose.pose.position.y = y
+    return message
 
 
-def test_try_plan_path_publishes_11_waypoints(node):
-    """Check that a 2-metre path contains 11 waypoints."""
+def goal_pose(x, y, frame_id="map"):
+    """Return a PoseStamped goal at (x, y)."""
+    message = PoseStamped()
+    message.header.frame_id = frame_id
+    message.pose.position.x = x
+    message.pose.position.y = y
+    return message
 
-    prepare_inputs(node)
 
-    node.try_plan_path()
-
+def published_path(node):
+    """Return the Path given to the (mocked) publisher."""
     node.path_publisher.publish.assert_called_once()
-
-    published_path = node.path_publisher.publish.call_args.args[0]
-
-    assert isinstance(published_path, Path)
-    assert published_path.header.frame_id == "map"
-    assert len(published_path.poses) == 11
-
-    # Check starting position
-    assert published_path.poses[0].pose.position.x == pytest.approx(1.0)
-    assert published_path.poses[0].pose.position.y == pytest.approx(2.0)
-
-    # Check ending position (2 metres ahead)
-    assert published_path.poses[-1].pose.position.x == pytest.approx(3.0)
-    assert published_path.poses[-1].pose.position.y == pytest.approx(2.0)
+    return node.path_publisher.publish.call_args.args[0]
 
 
-def test_path_follows_vehicle_heading(node):
-    """Check that waypoints follow the vehicle's orientation."""
-
-    prepare_inputs(node, x=1.0, y=2.0, yaw=math.pi / 2.0)
-
-    node.try_plan_path()
-
-    published_path = node.path_publisher.publish.call_args.args[0]
-
-    # Vehicle faces positive Y direction
-    assert published_path.poses[-1].pose.position.x == pytest.approx(1.0)
-    assert published_path.poses[-1].pose.position.y == pytest.approx(4.0)
+def test_initial_state(node):
+    """The map is loaded, no pose, goal or detections yet."""
+    assert node.get_name() == "path_planning_node"
+    assert node.map_data is not None
+    assert node.vehicle_state is None
+    assert node.goal is None
+    assert node.obstacle_detections is None
 
 
-def test_path_uses_configured_length(node):
-    """Check that the path length can be configured."""
+def test_goal_triggers_path_publication(node):
+    """Vehicle pose + goal publishes an A* path from the car to the goal."""
+    node.vehicle_state_callback(odometry(0.5, 2.5))
 
-    prepare_inputs(node)
+    node.goal_callback(goal_pose(4.5, 2.5))
 
-    node.set_parameters([Parameter("straight_path_length", value=4.0)])
-
-    node.try_plan_path()
-
-    published_path = node.path_publisher.publish.call_args.args[0]
-
-    # Starting at x=1.0, path should end at x=5.0
-    assert len(published_path.poses) == 11
-    assert published_path.poses[-1].pose.position.x == pytest.approx(5.0)
+    path = published_path(node)
+    assert isinstance(path, Path)
+    assert path.header.frame_id == "map"
+    first, last = path.poses[0].pose.position, path.poses[-1].pose.position
+    assert (first.x, first.y) == pytest.approx((0.5, 2.5))
+    assert (last.x, last.y) == pytest.approx((4.5, 2.5), abs=0.05)
 
 
-def test_path_waypoints_are_evenly_spaced(node):
-    """Check that consecutive waypoints are 0.2 metres apart."""
+def test_path_avoids_the_obstacle(node):
+    """No point of the path lies inside the obstacle block."""
+    node.vehicle_state_callback(odometry(0.5, 2.5))
+    node.goal_callback(goal_pose(4.5, 2.5))
 
-    prepare_inputs(node)
+    path = published_path(node)
 
-    node.try_plan_path()
-
-    published_path = node.path_publisher.publish.call_args.args[0]
-
-    for i in range(10):
-        current_x = published_path.poses[i].pose.position.x
-        next_x = published_path.poses[i + 1].pose.position.x
-
-        assert next_x - current_x == pytest.approx(0.2)
+    for pose in path.poses:
+        p = pose.pose.position
+        assert not (1.5 <= p.x <= 3.5 and 1.5 <= p.y <= 3.5)
 
 
-def test_try_plan_path_without_static_map(node):
-    """Check that path generation stops when the map is missing."""
+def test_path_orientation_faces_next_point(node):
+    """Each pose faces the next point of the path."""
+    node.vehicle_state_callback(odometry(0.5, 0.5))
+    node.goal_callback(goal_pose(4.5, 0.5))
 
-    node.vehicle_state = Odometry()
+    poses = published_path(node).poses
 
-    node.try_plan_path()
+    for current, nxt in zip(poses[:-1], poses[1:]):
+        a, b = current.pose.position, nxt.pose.position
+        yaw = 2.0 * math.atan2(current.pose.orientation.z, current.pose.orientation.w)
+        expected = math.atan2(b.y - a.y, b.x - a.x)
+        assert math.cos(yaw - expected) == pytest.approx(1.0)
+
+
+def test_no_path_without_vehicle_state(node):
+    """A goal without a vehicle pose publishes nothing."""
+    node.goal_callback(goal_pose(4.5, 2.5))
+
+    node.path_publisher.publish.assert_not_called()
+    assert node.goal == (4.5, 2.5)
+
+
+def test_no_path_without_goal(node):
+    """Planning without a goal publishes nothing."""
+    node.vehicle_state_callback(odometry(0.5, 2.5))
+
+    assert node.try_plan_path() is None
+    node.path_publisher.publish.assert_not_called()
+
+
+def test_no_path_without_map():
+    """A missing map file keeps the node alive but nothing is published."""
+    test_node = make_node("/does/not/exist.yaml")
+    try:
+        assert test_node.map_data is None
+
+        test_node.vehicle_state_callback(odometry(0.5, 2.5))
+        test_node.goal_callback(goal_pose(4.5, 2.5))
+
+        test_node.path_publisher.publish.assert_not_called()
+    finally:
+        test_node.destroy_node()
+
+
+def test_no_path_when_route_is_blocked(node):
+    """If A* finds no route, nothing is published."""
+    node.map_data.blocked[:, 50] = True  # wall through the whole map
+    node.vehicle_state_callback(odometry(0.5, 0.5))
+
+    node.goal_callback(goal_pose(4.5, 0.5))
 
     node.path_publisher.publish.assert_not_called()
 
 
-def test_try_plan_path_without_vehicle_state(node):
-    """Check that path generation stops when vehicle state is missing."""
+def test_goal_off_road_still_plans(node):
+    """A goal inside the obstacle is moved to the road and planned."""
+    node.vehicle_state_callback(odometry(0.5, 0.5))
 
-    node.static_map = OccupancyGrid()
+    node.goal_callback(goal_pose(2.5, 2.5, frame_id="odom"))
 
-    node.try_plan_path()
-
-    node.path_publisher.publish.assert_not_called()
-
-
-def test_target_available_triggers_path_generation(node):
-    """Check that a true target flag triggers path generation."""
-
-    prepare_inputs(node)
-
-    node.target_available_callback(Bool(data=False))
-    node.path_publisher.publish.assert_not_called()
-
-    node.target_available_callback(Bool(data=True))
-    node.path_publisher.publish.assert_called_once()
-
-    published_path = node.path_publisher.publish.call_args.args[0]
-
-    assert len(published_path.poses) == 11
-
-
-def test_static_map_callback(node):
-    """Test receiving a static map."""
-    message = OccupancyGrid()
-    message.info.width = 20
-    message.info.height = 20
-
-    node.static_map_callback(message)
-
-    assert node.static_map is message
+    last = published_path(node).poses[-1].pose.position
+    assert not (1.5 <= last.x <= 3.5 and 1.5 <= last.y <= 3.5)
 
 
 def test_vehicle_state_callback(node):
-    """Test receiving vehicle position from Localization."""
-    message = Odometry()
-    message.pose.pose.position.x = 1.5
-    message.pose.pose.position.y = 2.5
+    """The latest vehicle state is stored."""
+    first, second = odometry(1.0, 1.0), odometry(1.5, 2.5)
 
-    node.vehicle_state_callback(message)
+    node.vehicle_state_callback(first)
+    node.vehicle_state_callback(second)
 
-    assert node.vehicle_state is message
+    assert node.vehicle_state is second
 
 
 def test_obstacle_detection_callback(node):
-    """Test receiving obstacle detections."""
+    """Obstacle detections are stored."""
     message = Detection2DArray()
 
     node.obstacle_detection_callback(message)
 
     assert node.obstacle_detections is message
+
+
+def test_default_map_is_mc26():
+    """The default map parameter points to the shipped mc26 map."""
+    assert default_map_yaml().endswith("maps/mc26.yaml")
+
+
+def test_group_rectangles():
+    """A flat list is grouped into rectangles, leftovers are ignored."""
+    assert group_rectangles([1, 2, 3, 4, 5, 6, 7, 8, 9]) == [(1, 2, 3, 4), (5, 6, 7, 8)]
+    assert group_rectangles([]) == []
+
+
+def test_ros2_node_spin_up(node):
+    """The node spins in an executor and receives a goal over ROS 2."""
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    helper = rclpy.create_node("goal_sender")
+    odom_pub = helper.create_publisher(Odometry, "/localization/vehicle_state", 10)
+    goal_pub = helper.create_publisher(PoseStamped, "/goal_pose", 10)
+    executor.add_node(helper)
+    try:
+        end = time_now(node) + 5.0
+        while time_now(node) < end and node.goal is None:
+            odom_pub.publish(odometry(0.5, 2.5))
+            if node.vehicle_state is not None:
+                goal_pub.publish(goal_pose(4.5, 2.5))
+            executor.spin_once(timeout_sec=0.05)
+
+        published_path(node)
+    finally:
+        executor.remove_node(helper)
+        executor.remove_node(node)
+        helper.destroy_node()
+
+
+def time_now(node):
+    """Return the node clock time in seconds."""
+    return node.get_clock().now().nanoseconds / 1e9

@@ -1,4 +1,3 @@
-cat > README.md <<'EOF'
 # SwachhBot Path Planning ROS 2 Package
 
 ROS 2 Humble Path Planning Component for the SwachhBot Autonomous Cleaning Robot.
@@ -7,16 +6,16 @@ ROS 2 Humble Path Planning Component for the SwachhBot Autonomous Cleaning Robot
 
 The **Path Planning component** is a ROS 2 Humble Python package developed for the **SwachhBot autonomous cleaning robot**.
 
-The responsibility of this component is to generate a navigation path for the robot using the available map, current vehicle state, target availability, and obstacle-detection information.
+The responsibility of this component is to plan a collision-free **A\* path** on the static map from the robot's current position (localization) to a goal (RViz "2D Goal Pose" or the decision module).
 
-The node receives information from other SwachhBot components through ROS 2 topics, stores the latest system state, checks whether the required planning inputs are available, and publishes a planned path for downstream trajectory-planning and control components.
+The node publishes the path as points only. The **trajectory planning node** turns it into a smooth trajectory with a speed profile for the controller.
 
 The project demonstrates:
 
 - ROS 2 publisher and subscriber communication
 - Python-based ROS 2 node development
-- Processing of map, vehicle-state, target, and obstacle information
-- Path publication using ROS 2 messages
+- Grid A\* path planning on a map_server map
+- Map cleanup, obstacle inflation and road-centre cost
 - Automated testing using Pytest
 - ROS 2 node spin-up testing
 - Code coverage validation
@@ -27,55 +26,31 @@ The project demonstrates:
 
 # Component Overview
 
-The Path Planning node acts as an intermediate navigation component between the robot's perception and decision modules and the downstream trajectory-planning component.
-
-The node receives:
-
-- Static-map information
-- Current vehicle-state information
-- Target-availability information
-- Obstacle-detection information
-
-When the required inputs are available, the node generates and publishes a planned path.
+The Path Planning node sits between the localization / decision modules and the trajectory planning component.
 
 ## System Workflow
 
 ```text
-Static Map             Vehicle State
-    |                       |
-    |                       |
-    +-----------+-----------+
-                |
-                v
-
-       +-------------------------+
-       |                         |
-       |   Path Planning Node    |
-       |                         |
-       | - Receive map           |
-       | - Receive robot state   |
-       | - Check target status   |
-       | - Process obstacles     |
-       | - Plan navigation path  |
-       | - Publish path          |
-       |                         |
-       +-------------------------+
-
-                ^
-                |
-       +--------+--------+
-       |                 |
-Target Available   Obstacle Detection
-
-                |
-                v
-
-          Planned Path
-
-                |
-                v
-
-       Trajectory Planning
+   Goal (RViz / decision)       Localization (EKF)
+            |                          |
+       /goal_pose          /localization/vehicle_state
+            |                          |
+            v                          v
+       +-------------------------------------+
+       |         Path Planning Node          |
+       |                                     |
+       |  map (maps/mc26.yaml, loaded once)  |
+       |  - clean up + inflate walls         |
+       |  - A* from vehicle to goal          |
+       |  - publish points (no speed)        |
+       +-------------------------------------+
+                        |
+                  /planned_path
+                        v
+            Trajectory Planning Node
+       (smoothing + speed profile -> /trajectory)
+                        v
+                   Controller
 ```
 
 ---
@@ -84,41 +59,25 @@ Target Available   Obstacle Detection
 
 ## Implemented
 
-- ROS 2 subscriber for static-map information
-- ROS 2 subscriber for vehicle-state information
-- ROS 2 subscriber for target-availability information
-- ROS 2 subscriber for obstacle-detection information
-- ROS 2 publisher for the planned path
-- Internal storage of the latest received input messages
-- Input-availability checks before path publication
-- Target-state processing
-- Obstacle-detection callback processing
-- Path-planning trigger logic
-- ROS 2 node creation testing
-- ROS 2 node spin-up testing
-- Unit and component tests using Pytest
-- Test-coverage measurement
-- Pre-Commit validation
-- Black code formatting
-- Flake8 linting
-- Pydocstyle validation
-- GitLab CI pipeline integration
-- ROS 2 package build and test execution in CI
+- Map loading from a map_server `.yaml` + image (default: `maps/mc26.yaml`)
+- Map cleanup: thin painted lines and small noise spots are removed
+- Wall inflation by car half-width + safety margin
+- Road-centre cost so the path keeps away from walls
+- 8-connected A\* without corner cutting
+- Start / goal moved to the nearest drivable point if needed (with warning)
+- Planning triggered by `/goal_pose`, start from `/localization/vehicle_state`
+- `/planned_path` (`nav_msgs/Path`) with each pose facing the next point
+- All planning settings as ROS 2 parameters
+- Unit tests for A\* and map tools, node tests, ROS 2 spin-up test
+- Pre-Commit (Black, Flake8, Pydocstyle) and GitLab CI
 
 ## Future Improvements
 
-- Replace the current basic path output with a complete planning algorithm
-- Implement A*, Dijkstra, Hybrid A*, or another suitable planner
-- Generate alternative paths when the ideal route is blocked
-- Use obstacle position and dimensions during replanning
-- Add collision checking using map occupancy data
-- Add path smoothing
-- Add configurable planning parameters
-- Add destination and goal-pose handling
+- Replanning when `/obstacle_detection` reports a blocking obstacle
+- Conveyor legs and labels (`conveyor.py`)
 - Publish planning status and failure information
-- Add RViz path visualization
-- Integrate localization data from the complete SwachhBot system
-- Test with real map and sensor data
+- Map from the `/map` topic as an alternative to the file
+- Test with real localization data in the lab
 
 ---
 
@@ -133,6 +92,15 @@ Target Available   Obstacle Detection
 | `std_msgs` | Standard ROS 2 message definitions |
 | `vision_msgs` | Obstacle-detection message definitions |
 | `geometry_msgs` | Pose and geometry information used by navigation messages |
+| `ament_index_python` | Finds the installed default map |
+
+## Python Packages
+
+| Package | Purpose |
+|---|---|
+| `numpy` | Grid operations for A\* and map preparation |
+| `pyyaml` | Reading the map `.yaml` |
+| `pillow` | Reading the map image |
 
 ## Development Tools
 
@@ -154,23 +122,27 @@ Target Available   Obstacle Detection
 # Repository Structure
 
 ```text
-path_planning/
+swachhbot_path_planning/
 ├── path_planning/
 │   ├── __init__.py
-│   ├── path_planning_node.py
+│   ├── astar_core.py           # A* search, obstacle inflation, centre cost (no ROS)
+│   ├── map_tools.py            # map loading, map cleanup, planning in metres (no ROS)
+│   ├── path_planning_node.py   # ROS 2 node
 │   └── utils.py
 │
+├── maps/
+│   ├── mc26.yaml               # default map (map_server format)
+│   └── mc26_v1.1.2__main.png
+│
 ├── test/
-│   ├── conftest.py
+│   ├── conftest.py             # ROS 2 context + small generated test map
+│   ├── test_astar_core.py
+│   ├── test_map_tools.py
+│   ├── test_path_planning_node.py
 │   ├── test_component.py
-│   ├── test_node_basics.py
-│   └── test_path_planning_node.py
+│   └── test_node_basics.py
 │
-├── resource/
-│   └── path_planning
-│
-├── scripts/
-│
+├── resource/path_planning
 ├── package.xml
 ├── setup.py
 ├── setup.cfg
@@ -181,126 +153,72 @@ path_planning/
 └── README.md
 ```
 
-The project follows the standard ROS 2 Python package structure. The executable component source is located directly inside the `path_planning` Python package.
-
 ---
 
 # ROS 2 Interfaces
 
-The exact active interfaces can be checked after starting the node with:
-
-```bash
-ros2 node info /path_planning_node
+```text
+/goal_pose ──────────────────┐
+/localization/vehicle_state ─┼─► path_planning_node ──► /planned_path ──► trajectory planning
+/obstacle_detection ─────────┘
 ```
 
-## Subscribed Information
+## Subscribed Topics
 
-| Input | Purpose |
-|---|---|
-| Static map | Provides the environment map required for planning |
-| Vehicle state | Provides the current robot position and motion state |
-| Target availability | Indicates whether path planning should be activated |
-| Obstacle detection | Provides detected obstacle information for safe navigation |
+| Topic | Type | Purpose |
+|---|---|---|
+| `/goal_pose` | `geometry_msgs/PoseStamped` | Goal (RViz "2D Goal Pose" or decision module). Triggers planning |
+| `/localization/vehicle_state` | `nav_msgs/Odometry` | Current vehicle position = start of the path |
+| `/obstacle_detection` | `vision_msgs/Detection2DArray` | Stored for later replanning (not used yet) |
 
-## Published Information
+## Published Topics
 
-| Output | Purpose |
-|---|---|
-| Planned path | Provides the generated navigation path to the trajectory-planning component |
+| Topic | Type | Purpose |
+|---|---|---|
+| `/planned_path` | `nav_msgs/Path` | A* path in frame `map`, points only (no speed). Smoothing and the speed profile are done by the trajectory planning node |
+
+## Parameters
+
+| Parameter | Default | Meaning |
+|---|---|---|
+| `map_yaml` | `<share>/path_planning/maps/mc26.yaml` | Map file (map_server `.yaml` + image) |
+| `frame_id` | `map` | Frame of the published path |
+| `half_width` | `0.20` | Half of the car width (m) |
+| `margin` | `0.05` | Extra safety margin to walls (m) |
+| `centre_dist` | `0.30` | Distance from walls where the centre cost fades out (m) |
+| `centre_weight` | `3.0` | How strongly the path prefers the road centre |
+| `line_width_px` | `6` | Painted lines thinner than this are ignored (px) |
+| `min_blob_px` | `2000` | Black spots smaller than this are removed as noise (px) |
+| `wall_borders` | `[left, top, right]` | Map edges that count as walls |
+| `no_margin_areas` | `[320, 0, 880, 125]` | Rectangles `x0, y0, x1, y1` (px) whose walls get no margin |
+
+The localization must use the **same map** (same origin and resolution) as `map_yaml`.
 
 ---
 
 # Path Planning Logic
 
-The component processes incoming ROS 2 messages through separate callback functions.
+At start-up the node loads and prepares the map once (a few seconds):
 
-The general workflow is:
+1. Load the map image; occupied and unknown pixels are blocked.
+2. Remove thin painted lines and small noise spots.
+3. Add the chosen map edges as walls.
+4. Inflate the walls by car half-width + margin.
+5. Build a centre cost so the path keeps to the middle of the road.
+6. Keep only the largest connected drivable area.
 
-1. Start the Path Planning ROS 2 node.
-2. Receive and store the static map.
-3. Receive and store the current vehicle state.
-4. Receive the target-availability state.
-5. Receive obstacle-detection information.
-6. Verify that the required map and vehicle-state inputs are available.
-7. Check whether path planning is currently required.
-8. Generate the planned path.
-9. Publish the path for downstream processing.
+For every goal on `/goal_pose`:
 
-The node avoids publishing a path when essential planning information is missing.
+1. Check that the map, the vehicle state and a goal are available.
+2. Move start or goal to the nearest drivable point if needed (warning if more than 30 cm).
+3. Run A* (8-connected, no corner cutting, centre cost).
+4. Convert the cells to metres; the first point is the exact vehicle position.
+5. Publish the path on `/planned_path`; each pose faces the next point.
 
-## Input Validation
-
-Before publishing a path, the component checks whether:
-
-- Static-map data has been received
-- Vehicle-state data has been received
-- The target is available
-- The node is ready to perform path planning
-
-If the required inputs are unavailable, the path-planning operation returns without publishing an invalid path.
+If the map, the vehicle state or the goal is missing, or no route exists, nothing is published and a warning or error is logged.
 
 ---
 
-# Callback Functions
-
-## Static Map Callback
-
-The static-map callback receives the latest environment map and stores it inside the node.
-
-This information is required before path planning can be performed.
-
-The callback is validated by:
-
-```text
-test_static_map_callback
-```
-
-## Vehicle State Callback
-
-The vehicle-state callback receives and stores the current vehicle-state information.
-
-This provides the robot's current state for path generation.
-
-The callback is validated by:
-
-```text
-test_vehicle_state_callback
-```
-
-## Target Available Callback
-
-The target-availability callback controls whether path planning should be active.
-
-The component tests both possible conditions:
-
-```text
-test_target_available_callback_true
-test_target_available_callback_false
-```
-
-## Obstacle Detection Callback
-
-The obstacle-detection callback receives obstacle information and stores or processes the latest detection state.
-
-The callback is validated by:
-
-```text
-test_obstacle_detection_callback
-```
-
-## Path-Planning Function
-
-The path-planning function checks the internal node state and publishes a path only when the required inputs are available.
-
-The following cases are tested:
-
-```text
-test_try_plan_path_publish
-test_try_plan_path_without_static_map
-test_try_plan_path_without_vehicle_state
-```
-
----
 
 # Installation
 
@@ -386,77 +304,74 @@ source install/setup.bash
 
 # Running the Node
 
-Source ROS 2 and the workspace:
-
 ```bash
 cd ~/ros2_ws
 source /opt/ros/humble/setup.bash
 source install/setup.bash
-```
-
-Run the component:
-
-```bash
 ros2 run path_planning path_planning_node
 ```
 
-The node should remain active and wait for incoming ROS 2 messages.
+With another map or settings:
+
+```bash
+ros2 run path_planning path_planning_node --ros-args \
+    -p map_yaml:=/path/to/map.yaml -p margin:=0.08
+```
+
+Expected log:
+
+```text
+[path_planning_node]: Preparing map .../maps/mc26.yaml (a few seconds) ...
+[path_planning_node]: Map ready: 880 x 990 cells, resolution 0.01 m
+[path_planning_node]: Path Planning Node Started
+```
 
 ---
 
 # Manual ROS 2 Test Procedure
 
-## Check the Running Node
+Open a second terminal (source ROS 2 and the workspace in every terminal).
 
-Open another terminal and run:
+## Check the Node and its Interfaces
 
 ```bash
-source /opt/ros/humble/setup.bash
-source ~/ros2_ws/install/setup.bash
-ros2 node list
+ros2 node list                         # -> /path_planning_node
+ros2 node info /path_planning_node     # subscribers, publisher, topic types
 ```
 
-Expected node:
+## Watch the Planned Path
+
+```bash
+ros2 topic echo /planned_path --field header
+```
+
+## Send a Vehicle Position and a Goal
+
+Without localization running, publish a fake vehicle position, then a goal:
+
+```bash
+ros2 topic pub --once /localization/vehicle_state nav_msgs/msg/Odometry \
+    "{header: {frame_id: map}, pose: {pose: {position: {x: 1.5, y: -0.6}}}}"
+
+ros2 topic pub --once /goal_pose geometry_msgs/msg/PoseStamped \
+    "{header: {frame_id: map}, pose: {position: {x: 7.0, y: 6.9}}}"
+```
+
+Expected log:
 
 ```text
-/path_planning_node
+[path_planning_node]: Goal received: x=7.00, y=6.90
+[path_planning_node]: Planned path published: 12.21 m, 1058 points, planned in 1.60 s
 ```
 
-## Check Node Interfaces
+## Visualise in RViz
 
-```bash
-ros2 node info /path_planning_node
-```
-
-This command displays:
-
-- Subscribers
-- Publishers
-- Services
-- Topic names
-- Message types
-
-## Check Available Topics
-
-```bash
-ros2 topic list -t
-```
-
-## Monitor the Planned Path
-
-Use the path topic name shown by `ros2 node info`:
-
-```bash
-ros2 topic echo /planned_path
-```
-
-## Display Topic Information
-
-```bash
-ros2 topic info /planned_path
-```
+1. Start `rviz2`, set the fixed frame to `map`.
+2. Add -> By topic -> `/planned_path` -> Path.
+3. Use the "2D Goal Pose" tool to click a goal; a new path appears from the vehicle.
 
 ---
+
 
 # Automated Testing
 
@@ -504,50 +419,23 @@ colcon test-result --verbose
 
 # Current Test Results
 
-## Python Component Tests
-
 ```text
-11 tests passed
+pytest:       39 passed
+colcon test:  39 tests, 0 errors, 0 failures, 0 skipped
+coverage:     96 % (minimum 80 %)
 ```
 
-The Python test suite includes:
+| Test file | What it checks |
+|---|---|
+| `test_astar_core.py` | A* on small grids: straight line, detour, no route, no corner cutting, centre cost, inflation |
+| `test_map_tools.py` | Map loading, line and noise removal, inflation, planning around an obstacle, the real mc26 map |
+| `test_path_planning_node.py` | Node: goal -> path published, obstacle avoided, missing map / pose / goal -> nothing published, spin-up over real ROS 2 topics |
+| `test_component.py`, `test_node_basics.py` | Template tests |
 
-- Initial node-state test
-- Node-creation test
-- ROS 2 node spin-up test
-- Static-map callback test
-- Vehicle-state callback test
-- Obstacle-detection callback test
-- Target-available true test
-- Target-available false test
-- Successful path-publication test
-- Missing-static-map test
-- Missing-vehicle-state test
-
-## ROS 2 Test Result
-
-```text
-14 tests
-0 errors
-0 failures
-0 skipped
-```
-
-## Code Coverage
-
-```text
-82.46%
-```
-
-The project requires a minimum code coverage of:
-
-```text
-80%
-```
-
-The current component therefore satisfies the configured coverage requirement.
+The node tests use a small 5 m x 5 m map generated in `conftest.py`, so they run in seconds.
 
 ---
+
 
 # ROS 2 Node Spin-Up Test
 
@@ -671,40 +559,6 @@ ROS 2 build: Passed
 ROS 2 tests: Passed
 Coverage requirement: Passed
 Pipeline status: Passed
-```
-
----
-
-# Implemented Test Cases
-
-The Path Planning component includes tests for:
-
-- Correct node creation
-- Correct initial internal state
-- Static-map message handling
-- Vehicle-state message handling
-- Obstacle-detection message handling
-- Target-available true condition
-- Target-available false condition
-- Path publication when required inputs are available
-- No path publication when the static map is unavailable
-- No path publication when the vehicle state is unavailable
-- ROS 2 node spin-up using an executor
-
-The test names are:
-
-```text
-test_initial_state
-test_node_creation
-test_obstacle_detection_callback
-test_ros2_node_spin_up
-test_static_map_callback
-test_target_available_callback_false
-test_target_available_callback_true
-test_try_plan_path_publish
-test_try_plan_path_without_static_map
-test_try_plan_path_without_vehicle_state
-test_vehicle_state_callback
 ```
 
 ---

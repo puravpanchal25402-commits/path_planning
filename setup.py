@@ -1,3 +1,5 @@
+from glob import glob
+
 from setuptools import find_packages, setup
 
 package_name = 'path_planning'
@@ -14,6 +16,10 @@ setup(
         (
             'share/' + package_name,
             ['package.xml'],
+        ),
+        (
+            'share/' + package_name + '/maps',
+            glob('maps/*'),
         ),
     ],
     install_requires=['setuptools'],

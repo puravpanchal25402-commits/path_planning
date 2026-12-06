@@ -1,38 +1,86 @@
-"""ROS 2 Path Planning component."""
+"""ROS 2 Path Planning node: A* path from the vehicle position to a goal.
+
+Inputs:
+    /goal_pose                   geometry_msgs/PoseStamped (RViz or decision)
+    /localization/vehicle_state  nav_msgs/Odometry (start of the path)
+    /obstacle_detection          vision_msgs/Detection2DArray (stored, later)
+Output:
+    /planned_path                nav_msgs/Path (points only, no speed)
+
+Smoothing and the speed profile are done by the trajectory planning node.
+"""
 
 import math
+import os
+import time
 
 import rclpy
+from ament_index_python.packages import (
+    PackageNotFoundError,
+    get_package_share_directory,
+)
 from geometry_msgs.msg import PoseStamped
-from nav_msgs.msg import OccupancyGrid, Odometry, Path
+from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
-from std_msgs.msg import Bool
 from vision_msgs.msg import Detection2DArray
+
+from path_planning import map_tools
+
+# warn if start or goal had to be moved further than this to reach the road
+OFF_ROAD_WARNING_M = 0.30
+
+
+def default_map_yaml():
+    """Return the path of the mc26 map installed with the package."""
+    try:
+        share = get_package_share_directory("path_planning")
+    except PackageNotFoundError:
+        # not installed (e.g. pytest from the source folder)
+        share = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    return os.path.join(share, "maps", "mc26.yaml")
+
+
+def group_rectangles(values):
+    """Group a flat list [x0, y0, x1, y1, x0, y0, ...] into 4-tuples."""
+    return [
+        tuple(int(values[i + k]) for k in range(4))
+        for i in range(0, len(values) - 3, 4)
+    ]
 
 
 class PathPlanningNode(Node):
-    """Receive planning inputs and publish a planned path."""
+    """Plan an A* path on the static map and publish it as /planned_path."""
 
-    def __init__(self):
-        """Initialize the Path Planning node."""
-        super().__init__("path_planning_node")
+    def __init__(self, **kwargs):
+        """Initialize the Path Planning node and prepare the map."""
+        super().__init__("path_planning_node", **kwargs)
 
-        # Store incoming data
-        self.static_map = None
+        # Parameters
+        self.declare_parameter("map_yaml", default_map_yaml())
+        self.declare_parameter("frame_id", "map")
+        self.declare_parameter("half_width", map_tools.HALF_WIDTH)
+        self.declare_parameter("margin", map_tools.MARGIN)
+        self.declare_parameter("centre_dist", map_tools.CENTRE_DIST)
+        self.declare_parameter("centre_weight", map_tools.CENTRE_WEIGHT)
+        self.declare_parameter("line_width_px", map_tools.LINE_WIDTH)
+        self.declare_parameter("min_blob_px", map_tools.MIN_BLOB_PX)
+        self.declare_parameter("wall_borders", list(map_tools.WALL_BORDERS))
+        self.declare_parameter(
+            "no_margin_areas",
+            [v for area in map_tools.NO_MARGIN_AREAS for v in area],
+        )
+
+        # Latest received data
+        self.map_data = None
         self.vehicle_state = None
-        self.target_available = False
+        self.goal = None
         self.obstacle_detections = None
 
-        # Continue with the rest of your existing code...
-
-        # Path length parameter (metres)
-        self.declare_parameter("straight_path_length", 2.0)
-
         # Subscribers
-        self.map_subscription = self.create_subscription(
-            OccupancyGrid,
-            "/static_map",
-            self.static_map_callback,
+        self.goal_subscription = self.create_subscription(
+            PoseStamped,
+            "/goal_pose",
+            self.goal_callback,
             10,
         )
 
@@ -40,13 +88,6 @@ class PathPlanningNode(Node):
             Odometry,
             "/localization/vehicle_state",
             self.vehicle_state_callback,
-            10,
-        )
-
-        self.target_subscription = self.create_subscription(
-            Bool,
-            "/target_available",
-            self.target_available_callback,
             10,
         )
 
@@ -64,100 +105,139 @@ class PathPlanningNode(Node):
             10,
         )
 
+        self.load_map()
+
         self.get_logger().info("Path Planning Node Started")
 
-    def static_map_callback(self, message):
-        """Receive and store the static map."""
-        self.static_map = message
+    def load_map(self):
+        """Load and prepare the map given by the map_yaml parameter."""
+        yaml_path = self.get_parameter("map_yaml").value
+        areas = list(self.get_parameter("no_margin_areas").value)
+        self.get_logger().info(f"Preparing map {yaml_path} (a few seconds) ...")
+        try:
+            self.map_data = map_tools.prepare_map(
+                yaml_path,
+                half_width=float(self.get_parameter("half_width").value),
+                margin=float(self.get_parameter("margin").value),
+                centre_dist=float(self.get_parameter("centre_dist").value),
+                centre_weight=float(self.get_parameter("centre_weight").value),
+                line_width=int(self.get_parameter("line_width_px").value),
+                min_blob_px=int(self.get_parameter("min_blob_px").value),
+                wall_borders=list(self.get_parameter("wall_borders").value),
+                no_margin_areas=group_rectangles(areas),
+            )
+        except Exception as error:  # keep the node alive and report the problem
+            self.map_data = None
+            self.get_logger().error(f"Cannot load map {yaml_path}: {error}")
+            return False
 
+        height, width = self.map_data.blocked.shape
         self.get_logger().info(
-            f"Static map received: " f"{message.info.width} x {message.info.height}"
+            f"Map ready: {width} x {height} cells, "
+            f"resolution {self.map_data.resolution} m"
         )
+        return True
+
+    def goal_callback(self, message):
+        """Receive a goal and plan a path to it."""
+        frame_id = self.get_parameter("frame_id").value
+        if message.header.frame_id and message.header.frame_id != frame_id:
+            self.get_logger().warning(
+                f"Goal is in frame '{message.header.frame_id}', "
+                f"expected '{frame_id}'. Using it without transform."
+            )
+
+        self.goal = (message.pose.position.x, message.pose.position.y)
+        self.get_logger().info(
+            f"Goal received: x={self.goal[0]:.2f}, y={self.goal[1]:.2f}"
+        )
+
+        self.try_plan_path()
 
     def vehicle_state_callback(self, message):
         """Receive and store the vehicle state from Localization."""
+        first = self.vehicle_state is None
         self.vehicle_state = message
 
-        position = message.pose.pose.position
-
-        self.get_logger().info(
-            f"Vehicle position received: " f"x={position.x:.2f}, y={position.y:.2f}"
-        )
-
-    def target_available_callback(self, message):
-        """Receive target availability and trigger path planning."""
-        self.target_available = message.data
-
-        self.get_logger().info(f"Target available: {self.target_available}")
-
-        if self.target_available:
-            self.try_plan_path()
+        if first:
+            position = message.pose.pose.position
+            self.get_logger().info(
+                f"Vehicle position received: x={position.x:.2f}, y={position.y:.2f}"
+            )
 
     def obstacle_detection_callback(self, message):
-        """Receive and store obstacle detections."""
+        """Receive and store obstacle detections (for later replanning)."""
         self.obstacle_detections = message
 
-        self.get_logger().info(
-            f"Obstacle detections received: " f"{len(message.detections)}"
+        self.get_logger().debug(
+            f"Obstacle detections received: {len(message.detections)}"
         )
 
     def try_plan_path(self):
-        """Generate and publish a temporary straight path."""
-        # Check whether required inputs are available
-        if self.static_map is None:
-            self.get_logger().warning("Cannot plan path: static map is missing.")
-            return
+        """Plan an A* path from the vehicle to the goal and publish it.
+
+        Return the published Path message, or None if no path was published.
+        """
+        if self.map_data is None:
+            self.get_logger().warning("Cannot plan path: map is not loaded.")
+            return None
 
         if self.vehicle_state is None:
             self.get_logger().warning("Cannot plan path: vehicle state is missing.")
-            return
+            return None
 
-        # Get current vehicle position and orientation
+        if self.goal is None:
+            self.get_logger().warning("Cannot plan path: no goal received.")
+            return None
+
         position = self.vehicle_state.pose.pose.position
-        orientation = self.vehicle_state.pose.pose.orientation
+        start = (position.x, position.y)
 
-        # Convert quaternion orientation into yaw
-        yaw = math.atan2(
-            2.0 * (orientation.w * orientation.z + orientation.x * orientation.y),
-            1.0 - 2.0 * (orientation.y**2 + orientation.z**2),
-        )
+        t0 = time.perf_counter()
+        points, info = map_tools.plan_path(self.map_data, start, self.goal)
+        duration = time.perf_counter() - t0
 
-        # Get the configured path length
-        distance = float(self.get_parameter("straight_path_length").value)
+        for name, moved in zip(("Vehicle position", "Goal"), info["moved"]):
+            if moved > OFF_ROAD_WARNING_M:
+                self.get_logger().warning(
+                    f"{name} is {moved:.2f} m away from the drivable road "
+                    "and was moved onto it. Does localization use the same map?"
+                )
 
-        # Create a new Path message
-        path_message = Path()
-        path_message.header.stamp = self.get_clock().now().to_msg()
-        path_message.header.frame_id = "map"
+        if points is None:
+            self.get_logger().error("No path found from the vehicle to the goal.")
+            return None
 
-        # Generate 11 evenly spaced waypoints
-        for i in range(11):
-            step = distance * i / 10.0
-
-            pose = PoseStamped()
-            pose.header = path_message.header
-
-            # Calculate waypoint position
-            pose.pose.position.x = position.x + step * math.cos(yaw)
-            pose.pose.position.y = position.y + step * math.sin(yaw)
-            pose.pose.position.z = position.z
-
-            # Set waypoint orientation
-            pose.pose.orientation.x = 0.0
-            pose.pose.orientation.y = 0.0
-            pose.pose.orientation.z = math.sin(yaw / 2.0)
-            pose.pose.orientation.w = math.cos(yaw / 2.0)
-
-            # Add waypoint to the path
-            path_message.poses.append(pose)
-
-        # Publish the generated path
+        path_message = self.build_path_message(points)
         self.path_publisher.publish(path_message)
 
         self.get_logger().info(
-            f"Temporary planned path published with "
-            f"{len(path_message.poses)} waypoints."
+            f"Planned path published: {info['length']:.2f} m, "
+            f"{len(path_message.poses)} points, planned in {duration:.2f} s"
         )
+        return path_message
+
+    def build_path_message(self, points):
+        """Build a nav_msgs/Path; each pose faces the next point."""
+        path_message = Path()
+        path_message.header.stamp = self.get_clock().now().to_msg()
+        path_message.header.frame_id = self.get_parameter("frame_id").value
+
+        yaw = 0.0
+        for i, (x, y) in enumerate(points):
+            if i + 1 < len(points):
+                next_x, next_y = points[i + 1]
+                yaw = math.atan2(next_y - y, next_x - x)
+
+            pose = PoseStamped()
+            pose.header = path_message.header
+            pose.pose.position.x = float(x)
+            pose.pose.position.y = float(y)
+            pose.pose.orientation.z = math.sin(yaw / 2.0)
+            pose.pose.orientation.w = math.cos(yaw / 2.0)
+            path_message.poses.append(pose)
+
+        return path_message
 
 
 def main(args=None):

@@ -156,15 +156,82 @@ def prepare_map(
     return PreparedMap(raw, blocked, cost, main_free, res, origin)
 
 
-def plan_path(prepared, start_xy, goal_xy):
+def straight_start(prepared, start_xy, yaw, length):
+    """Return points on a straight line from start_xy along yaw, or None.
+
+    The points are one map cell apart and end `length` metres ahead of the
+    car. None is returned if any point after the first cell is not on the
+    main drivable area (for example when the car faces a wall).
+    """
+    res, origin = prepared.resolution, prepared.origin
+    height, width = prepared.main_free.shape
+    n = max(1, int(round(length / res)))
+    dx, dy = math.cos(yaw), math.sin(yaw)
+    points = []
+    for i in range(n + 1):
+        x = start_xy[0] + dx * i * res
+        y = start_xy[1] + dy * i * res
+        if i > 0:
+            row, col = m_to_px(x, y, res, origin)
+            if not (0 <= row < height and 0 <= col < width):
+                return None
+            if not prepared.main_free[row, col]:
+                return None
+        points.append((float(x), float(y)))
+    return points
+
+
+def heading_change(points, yaw, look=0.3):
+    """Return how much (rad) the first `look` metres of points turn away from yaw."""
+    x0, y0 = points[0]
+    for x, y in points[1:]:
+        if math.hypot(x - x0, y - y0) >= look:
+            diff = math.atan2(y - y0, x - x0) - yaw
+            return abs(math.atan2(math.sin(diff), math.cos(diff)))
+    return 0.0
+
+
+def plan_path(
+    prepared, start_xy, goal_xy, start_yaw=None, start_straight=0.0, max_turn=2.0
+):
     """Plan an A* path from start_xy to goal_xy (metres, map frame).
 
     A start or goal that is not drivable is moved to the nearest drivable
     cell first. The first point of the path is the exact start position.
 
+    If start_yaw (rad) and start_straight (m) are given, the path first goes
+    start_straight metres straight ahead in the direction the car faces and
+    A* plans from there. This is skipped (normal planning) when the straight
+    piece leaves the road, or when the path after it would turn back by more
+    than max_turn rad (about 115 deg), for example a goal behind the car.
+
     Return (list of (x, y) or None, info). info["moved"] holds how far start
-    and goal were moved in metres, info["length"] the path length in metres.
+    and goal were moved in metres, info["length"] the path length in metres,
+    info["straight_start"] whether the straight start piece was used.
     """
+    if start_yaw is not None and start_straight > 0.0:
+        straight = straight_start(prepared, start_xy, start_yaw, start_straight)
+        if straight is not None:
+            rest, info = _plan(prepared, straight[-1], goal_xy)
+            if rest is not None and heading_change(rest, start_yaw) <= max_turn:
+                xy = straight + rest[1:]
+                info["moved"][0] = 0.0
+                info["length"] = _length(xy)
+                info["straight_start"] = True
+                return xy, info
+
+    xy, info = _plan(prepared, start_xy, goal_xy)
+    info["straight_start"] = False
+    return xy, info
+
+
+def _length(xy):
+    """Return the length of a polyline in metres."""
+    return sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(xy, xy[1:]))
+
+
+def _plan(prepared, start_xy, goal_xy):
+    """Run A* from start_xy to goal_xy in metres (see plan_path)."""
     res, origin = prepared.resolution, prepared.origin
     drivable = np.argwhere(prepared.main_free)
     info = {"moved": [0.0, 0.0], "length": 0.0, "cells": None}
@@ -189,7 +256,5 @@ def plan_path(prepared, start_xy, goal_xy):
 
     xy = [px_to_m(cell, res, origin) for cell in path]
     xy[0] = (float(start_xy[0]), float(start_xy[1]))  # start exactly at the car
-    info["length"] = sum(
-        math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(xy, xy[1:])
-    )
+    info["length"] = _length(xy)
     return xy, info

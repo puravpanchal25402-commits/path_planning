@@ -1,5 +1,6 @@
 """Tests for map loading, map preparation and planning in metres."""
 
+import math
 import os
 
 import numpy as np
@@ -132,6 +133,63 @@ def test_plan_path_no_route(prepared):
 
     assert xy is None
     assert info["cells"] is None
+
+
+def test_straight_start_follows_the_car_heading(prepared):
+    """With a heading, the path first goes straight ahead of the car."""
+    start, goal = (0.75, 0.75), (4.25, 4.25)  # car faces right
+
+    xy, info = map_tools.plan_path(
+        prepared, start, goal, start_yaw=0.0, start_straight=0.5
+    )
+
+    assert info["straight_start"]
+    assert xy[0] == start
+    ahead = [p for p in xy if math.hypot(p[0] - 0.75, p[1] - 0.75) <= 0.5]
+    assert all(p[1] == pytest.approx(0.75) for p in ahead)  # straight right
+    assert xy[-1] == pytest.approx(goal, abs=0.05)
+    assert not any(in_block(x, y) for x, y in xy)
+
+
+def test_without_heading_path_goes_direct(prepared):
+    """Without a heading the path starts towards the goal (old behaviour)."""
+    xy, info = map_tools.plan_path(prepared, (0.75, 0.75), (0.75, 4.25))
+
+    assert not info["straight_start"]
+    assert xy[5][0] == pytest.approx(0.75, abs=0.06)  # goes up, not right
+
+
+def test_straight_start_skipped_when_facing_a_wall(prepared):
+    """If the road ahead is blocked, the normal path is used."""
+    xy, info = map_tools.plan_path(
+        prepared, (0.5, 0.75), (0.75, 4.25), start_yaw=math.pi, start_straight=0.5
+    )
+
+    assert xy is not None
+    assert not info["straight_start"]
+
+
+def test_straight_start_skipped_for_goal_behind_the_car(prepared):
+    """A path that would turn back right after the straight piece is not used."""
+    xy, info = map_tools.plan_path(
+        prepared,
+        (0.75, 0.75),
+        (0.75, 4.25),
+        start_yaw=-math.pi / 2,  # car faces down, goal is up
+        start_straight=0.5,
+    )
+
+    assert xy is not None
+    assert not info["straight_start"]
+
+
+def test_heading_change():
+    """The turn between a heading and the start of a path is measured."""
+    line = [(0.01 * i, 0.0) for i in range(50)]
+
+    assert map_tools.heading_change(line, 0.0) == pytest.approx(0.0)
+    assert map_tools.heading_change(line, math.pi) == pytest.approx(math.pi)
+    assert map_tools.heading_change(line[:3], 1.0) == 0.0  # too short to tell
 
 
 def test_real_map_plans_a_route():

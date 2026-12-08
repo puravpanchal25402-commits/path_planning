@@ -8,7 +8,7 @@ The **Path Planning component** is a ROS 2 Humble Python package developed for t
 
 The responsibility of this component is to plan a collision-free **A\* path** on the static map from the robot's current position (localization) to a goal (RViz "2D Goal Pose" or the decision module).
 
-The node publishes the path as points only. The **trajectory planning node** turns it into a smooth trajectory with a speed profile for the controller.
+The path starts straight ahead along the car's heading (`start_straight`), so the car can drive off without turning on the spot. The node publishes the path as points only. The **trajectory planning node** turns it into a smooth trajectory with a speed profile for the controller.
 
 The project demonstrates:
 
@@ -65,6 +65,7 @@ The Path Planning node sits between the localization / decision modules and the 
 - Road-centre cost so the path keeps away from walls
 - 8-connected A\* without corner cutting
 - Start / goal moved to the nearest drivable point if needed (with warning)
+- Straight start: the path begins `start_straight` metres along the car's heading; skipped when a wall is in the way or the goal lies behind the car
 - Planning triggered by `/goal_pose`, start from `/localization/vehicle_state`
 - `/planned_path` (`nav_msgs/Path`) with each pose facing the next point
 - All planning settings as ROS 2 parameters
@@ -77,7 +78,7 @@ The Path Planning node sits between the localization / decision modules and the 
 - Conveyor legs and labels (`conveyor.py`)
 - Publish planning status and failure information
 - Map from the `/map` topic as an alternative to the file
-- Test with real localization data in the lab
+- Use the map generated with SLAM in the next modules
 
 ---
 
@@ -142,6 +143,7 @@ swachhbot_path_planning/
 │   ├── test_component.py
 │   └── test_node_basics.py
 │
+├── docs/images/               # RViz images used in this README
 ├── resource/path_planning
 ├── package.xml
 ├── setup.py
@@ -168,7 +170,7 @@ swachhbot_path_planning/
 | Topic | Type | Purpose |
 |---|---|---|
 | `/goal_pose` | `geometry_msgs/PoseStamped` | Goal (RViz "2D Goal Pose" or decision module). Triggers planning |
-| `/localization/vehicle_state` | `nav_msgs/Odometry` | Current vehicle position = start of the path |
+| `/localization/vehicle_state` | `nav_msgs/Odometry` | Current vehicle position and heading = start of the path |
 | `/obstacle_detection` | `vision_msgs/Detection2DArray` | Stored for later replanning (not used yet) |
 
 ## Published Topics
@@ -191,6 +193,7 @@ swachhbot_path_planning/
 | `min_blob_px` | `2000` | Black spots smaller than this are removed as noise (px) |
 | `wall_borders` | `[left, top, right]` | Map edges that count as walls |
 | `no_margin_areas` | `[320, 0, 880, 125]` | Rectangles `x0, y0, x1, y1` (px) whose walls get no margin |
+| `start_straight` | `0.5` | Length of the straight start along the car's heading (m), 0 = off; car 5 launch file: 1.0 |
 
 The localization must use the **same map** (same origin and resolution) as `map_yaml`.
 
@@ -212,13 +215,13 @@ For every goal on `/goal_pose`:
 1. Check that the map, the vehicle state and a goal are available.
 2. Move start or goal to the nearest drivable point if needed (warning if more than 30 cm).
 3. Run A* (8-connected, no corner cutting, centre cost).
-4. Convert the cells to metres; the first point is the exact vehicle position.
-5. Publish the path on `/planned_path`; each pose faces the next point.
+4. Start with a straight piece of `start_straight` metres along the car's heading, then run A\* from its end (falls back to plain A\* if the piece is blocked or the goal lies behind the car; a warning is logged if the path does not start in the car's direction).
+5. Convert the cells to metres; the first point is the exact vehicle position.
+6. Publish the path on `/planned_path`; each pose faces the next point.
 
 If the map, the vehicle state or the goal is missing, or no route exists, nothing is published and a warning or error is logged.
 
 ---
-
 
 # Installation
 
@@ -364,6 +367,8 @@ Expected log:
 [path_planning_node]: Planned path published: 12.21 m, 1058 points, planned in 1.60 s
 ```
 
+With the straight start the line ends with `, straight start`.
+
 ## Visualise in RViz
 
 1. Start `rviz2`, set the fixed frame to `map`.
@@ -371,7 +376,6 @@ Expected log:
 3. Use the "2D Goal Pose" tool to click a goal; a new path appears from the vehicle.
 
 ---
-
 
 # Automated Testing
 
@@ -420,22 +424,13 @@ colcon test-result --verbose
 # Current Test Results
 
 ```text
-pytest:       39 passed
-colcon test:  39 tests, 0 errors, 0 failures, 0 skipped
-coverage:     96 % (minimum 80 %)
+pytest:       47 passed
+coverage:     at least 80 % (enforced in the GitLab pipeline with --cov-fail-under=80)
 ```
 
-| Test file | What it checks |
-|---|---|
-| `test_astar_core.py` | A* on small grids: straight line, detour, no route, no corner cutting, centre cost, inflation |
-| `test_map_tools.py` | Map loading, line and noise removal, inflation, planning around an obstacle, the real mc26 map |
-| `test_path_planning_node.py` | Node: goal -> path published, obstacle avoided, missing map / pose / goal -> nothing published, spin-up over real ROS 2 topics |
-| `test_component.py`, `test_node_basics.py` | Template tests |
-
-The node tests use a small 5 m x 5 m map generated in `conftest.py`, so they run in seconds.
+The test files and what they check are listed in [Test Overview](#test-overview). The node tests use a small 5 m x 5 m map generated in `conftest.py`, so they run in seconds.
 
 ---
-
 
 # ROS 2 Node Spin-Up Test
 
@@ -657,6 +652,159 @@ colcon test-result --verbose
 ```text
 git@gitlab.hs-coburg.de:swachhbot/swachhbot_path_planning.git
 ```
+
+---
+
+<!-- swachhbot-experiments-section -->
+# Driving Stack: Three Repositories
+
+Path planning is the first of three ROS 2 packages that drive the SwachhBot model car (car 5, scale 1:5) from a goal click in RViz to the motor. Each package has its own repository, CI pipeline and tests; this README also documents the experiments that tuned all three together.
+
+| Step | Package | Repository | Input → output |
+| --- | --- | --- | --- |
+| 1 | Path planning (A\*) | [swachhbot_path_planning](https://gitlab.hs-coburg.de/swachhbot/swachhbot_path_planning) | `/goal_pose` + `/localization/vehicle_state` → `/planned_path` |
+| 2 | Trajectory planner | [trajectory_planner](https://gitlab.hs-coburg.de/swachhbot/trajectory_planner) | `/planned_path` (+ `/scan`) → `/trajectory`, `/trajectory_path` |
+| 3 | Controller (Pure Pursuit + PI) | [longitudinal_transverse_controller](https://gitlab.hs-coburg.de/swachhbot/longitudinal_transverse_controller) | `/trajectory` + `/ackermann_drive_feedback` → `/ackermann_drive` |
+
+`ros2arduino` turns `/ackermann_drive` into motor and steering commands; localisation (OptiTrack rigid body "5", EKF, 20 Hz) publishes `/localization/vehicle_state`.
+
+## Running the Full Stack on Car 5
+
+All terminals use ROS 2 Humble and `export ROS_DOMAIN_ID=5`.
+
+| Where | Command | Purpose |
+| --- | --- | --- |
+| Lab PC | `ros2 run nav2_map_server map_server --ros-args -p yaml_filename:=$HOME/maps/map_no_lines.yaml` | Map for RViz |
+| Lab PC | `ros2 run nav2_util lifecycle_bringup map_server` | Activates the map server (runs once) |
+| Lab PC | `rviz2` | Fixed Frame `map`, TopDownOrtho; displays `/map`, `/planned_path`, `/trajectory_path`, `/localization/vehicle_state`, `/trajectory_planner/obstacles` |
+| Car 5 | `ros2 launch ydlidar_ros2_driver ydlidar_launch.py` | LiDAR (`/scan`), needed for the obstacle stop |
+| Car 5 | `cd ~/swachhbot_ws && ros2 launch ./swachhbot.launch.py` | Localisation, path planning, trajectory planner, controller |
+| Car 5 | `ros2 run ros2arduino ros2arduino_node` | Motor and steering; the car only moves while this runs |
+
+A goal is set with **2D Goal Pose** in RViz. Before each run the car is placed on the road facing the direction the route starts.
+
+# Experiments and Parameter Tuning
+
+The final settings come from one simulation and about 20 test drives on car 5. Each run changed one parameter; the result was judged from the RViz top view and the controller log.
+
+## Test Setup
+
+| Item | Value |
+| --- | --- |
+| Vehicle | Car 5, 0.80 × 0.40 m, wheelbase 0.50 m, steering ±30° |
+| Minimum turning radius | 0.50 m / tan 30° = 0.87 m (0.89 m used with margin) |
+| Localisation | OptiTrack rigid body "5" + EKF, 20 Hz |
+| Map | `mc26.yaml` for planning, `map_no_lines.yaml` in RViz, 0.01 m per cell |
+| Measured values | `lateral error` and `steer` from the controller log (2 Hz), `tightest curve R` from the trajectory planner log |
+
+Colours in all RViz images: **green** = A\* path (`/planned_path`), **red arrows** = driven path (`/localization/vehicle_state`). The smoothed trajectory (`/trajectory_path`, blue) was added to RViz after these runs; the last image below shows all three lines.
+
+Controller log line used for every run:
+
+```text
+v_ref 0.60 v 0.62 cmd 0.50 m/s -> sent 0.60 | steer 21.4 deg | lateral error 12.3 cm
+```
+
+`v_ref` = speed the trajectory asks for, `v` = measured speed, `cmd` = PI output, `sent` = command to the motor, `steer` = steering angle, `lateral error` = distance between car and trajectory.
+
+## Phase 1: Simulation
+
+Before the car, path planning and a Pure Pursuit controller were run together in a simple Python simulation (kinematic car model, not part of this repository) on the model city map (start (1.5, −0.6), goal (7.0, 6.9)).
+
+![Simulation: A* path and simulated car](docs/images/simulation_result.png)
+
+Result: goal reached in 20.9 s, no collision with the map, mean lateral error 2.6 cm.
+
+## Phase 2: Car Calibration (Controller)
+
+The first drives showed that the simulation assumptions did not match the car. Each problem was isolated with a single test and fixed by a parameter in the [controller](https://gitlab.hs-coburg.de/swachhbot/longitudinal_transverse_controller).
+
+| Problem seen | Test | Finding | Parameter change |
+| --- | --- | --- | --- |
+| Car does not start | Fixed speed commands 0.3 / 0.6 / 1.0 m/s | Motor deadband: 0.6 m/s borderline, 1.0 m/s reliable | `min_cmd` 0.9 → later 0.6 → 0.4 |
+| Speed controller over-reacts | Read the `ros2arduino` source, checked `/ackermann_drive_feedback` | `ros2arduino` reports m/s, not RPS (speed was read 0.44× too low) | `feedback_is_rps: False` |
+| Zigzag on straights (car 6) | Longer lookahead | Short lookahead over-steers | `ld_min 0.8`, `ld_gain 0.8` |
+| Noisy speed feedback | Logged feedback | Single values jump | `feedback_window: 5` (moving average) |
+
+## Phase 3: Path and Trajectory Tuning on Car 5
+
+| Run | Changed | Result | Image |
+| --- | --- | --- | --- |
+| 1 | `ld 0.6/0.6`, `smoothing_window 51` | Follows the path, cuts corners by about 10–20 cm | — |
+| 2 | `ld 0.45/0.5` | Overshoot, car left the road | — |
+| 3 | Car placed facing the route | Much better than all earlier runs | — |
+| 4 | Car facing up, route starts to the right | Wide arc across the island, lateral error up to 338 cm | [image](docs/images/run_wrong_start_heading.png) |
+| 5 | **Straight start** (path planning), curve limit off | Clean start (steer −2°, error 0 cm); S-curve −36 to +41 cm; tightest curve 0.20 m | [image](docs/images/run_straight_start.png) |
+| 6 | **Curve limit on** (trajectory planner) | Tightest curve 0.89 m, no warning; S-curve −32 to +44 cm; goal reached | [image](docs/images/run_curve_limit_on.png) |
+| 7 | Repeat of run 6 | −31 to +44 cm, goal reached: result is reproducible | [image](docs/images/run_repeat.png) |
+| 8 | Route up the left road | Straight part on the path, overshoot in the top bend | [image](docs/images/run_left_road.png) |
+| 9 | S-curve again | Overshoot in both bends | [image](docs/images/run_s_curve.png), [zoom](docs/images/run_s_curve_zoom.png) |
+| 10 | `ld 0.6/0.6`, `min_cmd 0.4` | Car starts at 0.4 m/s; full steering at the start, then stopped after about 1.5 m (cause not confirmed) | [image](docs/images/run_lookahead_0_6.png) |
+
+![Car not facing the route](docs/images/run_wrong_start_heading.png)
+
+*Run 4. The car faced up while the route started to the right. Pure Pursuit steers only 10–18° when its target lies behind the car, so the car drove a wide arc across the island.*
+
+![Straight start](docs/images/run_straight_start.png)
+
+*Run 5. With the straight start the path begins along the car's heading; the start is clean. The S-curve still swings by about ±40 cm.*
+
+![Curve limit on](docs/images/run_curve_limit_on.png)
+
+*Run 6. The curve limit removes curves tighter than 0.89 m from the trajectory; the swing in the S-curve stays about the same.*
+
+![S-curve, zoomed](docs/images/run_s_curve_zoom.png)
+
+*S-curve zoom. The car swings outward in the first bend and cuts the second.*
+
+![Raw path, smoothed trajectory and driven path](docs/images/rviz_trajectory_path.png)
+
+*Final RViz view: thin green = raw A\* path, blue = smoothed trajectory (`/trajectory_path`), red = driven path. The car follows the blue trajectory; the largest deviation remains in the S-curve.*
+
+## Findings
+
+1. **The start heading mattered most.** A\* knows the car's position but not its heading, so the path could start at 90° to the car. A car with a 0.87 m turning radius cannot follow that and drives a wide arc. The **straight start** (path planning, `start_straight` 1.0 m) makes the path begin along the car's heading.
+2. **Curves tighter than the turning radius cannot be driven.** Smoothing alone left curves of 0.16–0.30 m. The **curve limit** (trajectory planner, `limit_curves`) widens them to at least 0.89 m.
+3. **The S-curve still overshoots by about ±40 cm.** Its two bends are about 1 m apart, shorter than the lookahead (0.96–1.28 m), the steering is at its limit (29° of 30°), and `min_cmd` forced 0.6 m/s in curves. `min_cmd 0.4` now lets the car slow down in curves.
+4. **A target behind the car makes Pure Pursuit steer too little** (only 10–18° while the error grew to 338 cm). The car must be placed facing the route; the planner warns `Path does not start in the car's direction` when it is not.
+5. **A blocked car keeps a high command** (`v 0.00`, `sent 0.95` for > 15 s). `ros2arduino` is stopped before the car is touched.
+
+## Final Parameters
+
+| Package | Parameter | Value | Reason |
+| --- | --- | --- | --- |
+| Path planning | `start_straight` | 1.0 m | Longer than the lookahead, so the car starts straight |
+| Path planning | `half_width` + `margin` | 0.20 + 0.05 m | Car half width plus a safety margin to walls |
+| Trajectory planner | `max_velocity` | 0.6 m/s | Speed at which the car still tracks the curves |
+| Trajectory planner | `smoothing_window` | 25 | 51 cut corners towards the inner edge; 21 left sharper curves |
+| Trajectory planner | `limit_curves` / `min_turn_radius` | True / 0.89 m | Only drivable curves |
+| Controller | `ld_min` / `ld_gain` / `ld_max` | 0.6 / 0.6 / 1.5 | 0.45/0.5 overshoots; 0.8/0.8 cuts the S-curve |
+| Controller | `min_cmd` | 0.4 m/s | Car starts reliably and can slow down in curves |
+| Controller | `steering_in_degrees` / `steering_sign` | True / 1.0 | Car 5's `ros2arduino` |
+
+## Phase 4: LiDAR Obstacle Stop (Trajectory Planner)
+
+The trajectory planner stops the car 0.4 m in front of objects on its route, detected with the car's own LiDAR (YDLIDAR G2, `/scan`, 10 Hz, 500 points). Before the code was written the LiDAR was measured on car 5:
+
+| Measurement | Method | Result |
+| --- | --- | --- |
+| Direction of the car's front in the scan | `ros2 run trajectory_planner scan_check`: reference scan, then a person 0.5 m in front | **+123°** (LiDAR mounted turned) → `scan_forward_angle` |
+| Points blocked by the car itself | Count of ranges < 0.25 m | 36 of 500 → `scan_min_range` 0.25 m |
+| Message QoS | Subscriber with default QoS received nothing | Best Effort → `qos_profile_sensor_data` |
+
+Details and parameters: [trajectory planner README](https://gitlab.hs-coburg.de/swachhbot/trajectory_planner).
+
+# Test Overview
+
+All tests run in the GitLab CI pipeline (Pytest + coverage, Black, Flake8, Pydocstyle). Locally: `poetry run pytest test/ -v`.
+
+| Test file | Tests | What is checked |
+| --- | --- | --- |
+| `test/test_astar_core.py` | 11 | A\* on grids: straight line, detour around a wall, no route, start/goal blocked, points outside the map, no corner cutting, centre cost, obstacle inflation, map clipping |
+| `test/test_map_tools.py` | 16 | Map loading, cell ↔ metre conversion, removal of thin lines and small blobs, largest free region, inflation, path around a block, goal moved out of an obstacle, no route, **straight start** (follows heading, skipped at a wall, skipped for a goal behind the car), heading change, real `mc26` map |
+| `test/test_path_planning_node.py` | 17 | Node state, goal → path, path avoids the obstacle, pose orientation, nothing without pose/goal/map/route, goal off the road, callbacks, **straight start** in the node and switched off, yaw from quaternion, default map, ROS 2 spin-up with a real executor |
+| `test/test_node_basics.py` | 2 | Node creation, publisher/subscriber round trip |
+| `test/test_component.py` | 1 | Template input validation |
 
 ---
 

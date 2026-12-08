@@ -30,6 +30,13 @@ from path_planning import map_tools
 OFF_ROAD_WARNING_M = 0.30
 
 
+def yaw_from_quaternion(q):
+    """Return the yaw angle (rad) of a geometry_msgs Quaternion."""
+    return math.atan2(
+        2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)
+    )
+
+
 def default_map_yaml():
     """Return the path of the mc26 map installed with the package."""
     try:
@@ -69,6 +76,8 @@ class PathPlanningNode(Node):
             "no_margin_areas",
             [v for area in map_tools.NO_MARGIN_AREAS for v in area],
         )
+        # m, the path first goes this far straight ahead of the car (0 = off)
+        self.declare_parameter("start_straight", 0.5)
 
         # Latest received data
         self.map_data = None
@@ -192,10 +201,20 @@ class PathPlanningNode(Node):
 
         position = self.vehicle_state.pose.pose.position
         start = (position.x, position.y)
+        yaw = yaw_from_quaternion(self.vehicle_state.pose.pose.orientation)
+        straight = float(self.get_parameter("start_straight").value)
 
         t0 = time.perf_counter()
-        points, info = map_tools.plan_path(self.map_data, start, self.goal)
+        points, info = map_tools.plan_path(
+            self.map_data, start, self.goal, start_yaw=yaw, start_straight=straight
+        )
         duration = time.perf_counter() - t0
+
+        if straight > 0.0 and points is not None and not info["straight_start"]:
+            self.get_logger().warning(
+                "Path does not start in the car's direction (road ahead blocked "
+                "or goal behind the car): the car has to turn at the start."
+            )
 
         for name, moved in zip(("Vehicle position", "Goal"), info["moved"]):
             if moved > OFF_ROAD_WARNING_M:
@@ -214,6 +233,7 @@ class PathPlanningNode(Node):
         self.get_logger().info(
             f"Planned path published: {info['length']:.2f} m, "
             f"{len(path_message.poses)} points, planned in {duration:.2f} s"
+            + (", straight start" if info.get("straight_start") else "")
         )
         return path_message
 

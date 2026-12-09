@@ -16,6 +16,7 @@ from path_planning.path_planning_node import (
     PathPlanningNode,
     default_map_yaml,
     group_rectangles,
+    yaw_from_quaternion,
 )
 
 
@@ -38,11 +39,13 @@ def node(test_map_yaml):
     test_node.destroy_node()
 
 
-def odometry(x, y):
-    """Return an Odometry message at (x, y)."""
+def odometry(x, y, yaw=0.0):
+    """Return an Odometry message at (x, y) facing yaw (rad)."""
     message = Odometry()
     message.pose.pose.position.x = x
     message.pose.pose.position.y = y
+    message.pose.pose.orientation.z = math.sin(yaw / 2.0)
+    message.pose.pose.orientation.w = math.cos(yaw / 2.0)
     return message
 
 
@@ -177,6 +180,42 @@ def test_obstacle_detection_callback(node):
     node.obstacle_detection_callback(message)
 
     assert node.obstacle_detections is message
+
+
+def test_path_starts_in_the_car_direction(node):
+    """The first 0.5 m of the path go straight ahead of the car."""
+    node.vehicle_state_callback(odometry(0.75, 0.75, yaw=0.0))  # faces right
+
+    node.goal_callback(goal_pose(4.25, 4.25))
+
+    poses = published_path(node).poses
+    near = [
+        p.pose.position
+        for p in poses
+        if math.hypot(p.pose.position.x - 0.75, p.pose.position.y - 0.75) <= 0.5
+    ]
+    assert len(near) > 10
+    assert all(p.y == pytest.approx(0.75) for p in near)
+
+
+def test_start_straight_can_be_switched_off(test_map_yaml):
+    """start_straight = 0 plans directly towards the goal."""
+    test_node = make_node(test_map_yaml, start_straight=0.0, **TEST_MAP_SETTINGS)
+    try:
+        test_node.vehicle_state_callback(odometry(0.75, 0.75, yaw=0.0))
+        test_node.goal_callback(goal_pose(0.75, 4.25))
+
+        poses = published_path(test_node).poses
+        assert poses[5].pose.position.x == pytest.approx(0.75, abs=0.06)
+    finally:
+        test_node.destroy_node()
+
+
+def test_yaw_from_quaternion():
+    """The yaw is read back from an orientation."""
+    for yaw in (0.0, 1.2, -2.5):
+        q = odometry(0.0, 0.0, yaw).pose.pose.orientation
+        assert yaw_from_quaternion(q) == pytest.approx(yaw)
 
 
 def test_default_map_is_mc26():

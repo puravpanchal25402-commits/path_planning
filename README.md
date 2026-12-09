@@ -816,7 +816,7 @@ All tests run in the GitLab CI pipeline (Pytest + coverage, Black, Flake8, Pydoc
 
 **Responsible**
 
-- Path planning (M5-US4): Puravkumar Panchal, Dhruvinkumar Khasakiya
+- Path planning (M5-US4): **Puravkumar Panchal** (A* algorithm, map tools, ROS 2 node, tests, experiments on car 5); Dhruvinkumar Khasakiya (package setup and CI)
 
 **References**
 
